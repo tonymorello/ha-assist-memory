@@ -1,4 +1,8 @@
-"""Config flow for the Assist Memory integration."""
+"""Config flow for the Assist Memory integration.
+
+The integration is added once. It offers memory API instances named after
+every conversation agent; agents choose them in their own LLM API settings.
+"""
 
 from __future__ import annotations
 
@@ -6,42 +10,10 @@ import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, OptionsFlowWithConfigEntry
 from homeassistant.core import callback
-from homeassistant.util import slugify
 
-from .const import (
-    CONF_EXPOSE_TOOLS,
-    CONF_MAX_CHARS,
-    CONF_NAME,
-    CONF_SLUG,
-    DEFAULT_EXPOSE_TOOLS,
-    DEFAULT_MAX_CHARS,
-    DOMAIN,
-)
+from .const import CONF_MAX_CHARS, DEFAULT_MAX_CHARS, DOMAIN
 
-_ENTRY_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_NAME): str,
-        vol.Optional(
-            CONF_MAX_CHARS, default=DEFAULT_MAX_CHARS
-        ): vol.All(int, vol.Range(min=200, max=200000)),
-        vol.Optional(CONF_EXPOSE_TOOLS, default=DEFAULT_EXPOSE_TOOLS): bool,
-    }
-)
-
-
-def _options_schema(current: dict) -> vol.Schema:
-    return vol.Schema(
-        {
-            vol.Optional(
-                CONF_MAX_CHARS,
-                default=current.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS),
-            ): vol.All(int, vol.Range(min=200, max=200000)),
-            vol.Optional(
-                CONF_EXPOSE_TOOLS,
-                default=current.get(CONF_EXPOSE_TOOLS, DEFAULT_EXPOSE_TOOLS),
-            ): bool,
-        }
-    )
+_CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
 
 
 class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -50,29 +22,15 @@ class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input=None):
-        """Create one memory scope per agent."""
-        errors: dict[str, str] = {}
+        """Add the single integration entry."""
+        if self._async_current_entries():
+            return self.async_abort(reason="already_configured")
         if user_input is not None:
-            name = user_input[CONF_NAME].strip()
-            if not name:
-                errors[CONF_NAME] = "empty_name"
-            else:
-                slug = slugify(name)
-                await self.async_set_unique_id(slug)
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title=name,
-                    data={
-                        CONF_NAME: name,
-                        CONF_SLUG: slug,
-                        CONF_MAX_CHARS: user_input[CONF_MAX_CHARS],
-                        CONF_EXPOSE_TOOLS: user_input[CONF_EXPOSE_TOOLS],
-                    },
-                )
+            await self.async_set_unique_id(DOMAIN)
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(title="Assist Memory", data={})
 
-        return self.async_show_form(
-            step_id="user", data_schema=_ENTRY_SCHEMA, errors=errors
-        )
+        return self.async_show_form(step_id="user", data_schema=vol.Schema({}))
 
     @staticmethod
     @callback
@@ -81,12 +39,20 @@ class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class AssistMemoryOptionsFlow(OptionsFlowWithConfigEntry):
-    """Reconfigure cap and tool exposure for an existing memory scope."""
+    """Reconfigure the character cap applied to every memory scope."""
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
             return self.async_save_options(user_input)
         current = {**self.config_entry.data, **self.config_entry.options}
         return self.async_show_form(
-            step_id="init", data_schema=_options_schema(current)
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(
+                        CONF_MAX_CHARS,
+                        default=current.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS),
+                    ): _CAP_SCHEMA,
+                }
+            ),
         )

@@ -9,41 +9,60 @@ to carry at all times; memory too large to carry is not worth carrying.
 
 ## How it works
 
-Each config entry is one **memory scope** (one agent). The entry registers an
-`llm.API` instance (`memory_<name>`); Home Assistant core appends its
-`api_prompt` to the system prompt of any conversation agent that selects the
-instance — so the memory is injected on **every turn**, automatically, without
-the conversation integration doing anything special.
+Add the integration **once**. It registers, for every conversation agent, two
+API instances backed by the same file at `<config>/memory/<agent>/MEMORY.md`
+— named after the agent, created automatically, kept in sync with the entity
+registry (added, removed, renamed agents are handled):
 
-Scoping is structural: an agent sees a memory only if its own configuration
-selects that memory instance. There is no bleeding over between agents.
+| Instance id | UI name | What it gives the agent |
+| --- | --- | --- |
+| `memory_<agent>` | **Memory (agent)** | Injects the memory file into the agent's system prompt. No tools — read-only memory. |
+| `memory_<agent>_write` | **Memory write (agent)** | Exposes the write tools. Injects nothing. |
 
-- **Storage**: `<config>/memory/<scope>/MEMORY.md`. Entries separated by `§`,
-  written atomically (temp file + rename), serialized with a lock.
-- **Cap**: hard character limit per scope (default 5000). Checked on the final
-  state of every write — an overflowing write fails and tells the agent to
-  consolidate in one operation. Nothing is ever silently truncated.
+Home Assistant core appends an API instance's `api_prompt` to the system
+prompt of any conversation agent that selects it — so injection happens on
+**every turn**, without the conversation integration doing anything special.
+
+Selection happens **in each conversation agent's own settings**, not in this
+integration:
+
+- Select **Memory (agent)** only → remembers, cannot write.
+- Select **Memory write (agent)** only → can write, sees no memory section.
+- Select **both** → full read-write memory. The instances compose: each
+  contributes only what the other lacks, so the memory block never appears
+  twice.
+
+Scoping is structural: an agent touches a memory only if its own
+configuration selects its instance. There is no bleeding over between agents.
+
+- **Storage**: `<config>/memory/<agent>/MEMORY.md`, named after the agent,
+  created on first write. Entries separated by `§`, written atomically
+  (temp file + rename), serialized with a lock.
+- **Cap**: hard character limit per file (default 5000, adjustable in the
+  integration's options). Checked on the final state of every write — an
+  overflowing write fails and tells the agent to consolidate in one
+  operation. Nothing is ever silently truncated.
 - **Injection**: when the file is non-empty, the agent's prompt gets the
   contents under a framing header plus a usage line
   (`[Memory usage: 1240/5000 characters]`) so a crowded memory is visible and
   actionable.
-- **Tools (opt-in)**: when enabled, the agent gets three write tools:
+- **Tools** (via the write instance):
   - `memory_add(content)` — append a durable fact.
   - `memory_replace(old_text, new_text)` — exact-match replacement of one entry.
   - `memory_remove(old_text)` — delete one entry.
-  Without the toggle, the agent gets the memory read-only.
+  All report current usage after each mutation.
 
 ## Setup
 
 1. Install (copy `custom_components/ha_assist_memory` into your Home
    Assistant config directory), restart.
-2. Add the integration — one entry per assistant, with a name, a character
-   cap, and whether the write tools are exposed.
-3. In your conversation agent's configuration, add the memory API instance
-   `memory_<name>` to its LLM API list (alongside `assist` etc., if your
-   conversation integration supports multiple API instances).
+2. Add the **Assist Memory** integration — one entry, no per-agent config.
+3. In each assistant's configuration, select its instances in the **LLM
+   APIs** field: **Memory (agent)** for read-only, **Memory write (agent)**
+   for tools, both for full memory (recommended for capable models).
 4. The agent now begins every turn knowing what you put in its memory, and —
-   if tools are on — can update it when it learns something durable.
+   if you selected the write instance — can update it when it learns
+   something durable.
 
 ## Notes
 

@@ -8,5 +8,5 @@
   "iot_class": "calculated",
   "min_ha_version": "2025.2.0",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.2.0"
 }

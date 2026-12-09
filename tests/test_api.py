@@ -1,17 +1,12 @@
-"""Tests for the LLM API surface (prompt injection + tool exposure)."""
+"""Tests for the split LLM API surface (prompt instance + write instance)."""
 
 from types import SimpleNamespace
 
 import pytest
 
-from ha_assist_memory.const import (
-    CONF_EXPOSE_TOOLS,
-    CONF_MAX_CHARS,
-    CONF_NAME,
-    CONF_SLUG,
-)
-from ha_assist_memory.llm_api import MemoryAPI
-from ha_assist_memory.store import MemoryStore
+from ha_assist_memory.const import CONF_MAX_CHARS
+from ha_assist_memory.llm_api import MemoryAPI, agent_slug
+from ha_assist_memory.store import MemoryStore, MemoryStoreError
 
 from homeassistant.helpers import llm
 
@@ -24,29 +19,37 @@ class FakeEntry:
 
 @pytest.fixture
 def store(tmp_path):
-    return MemoryStore(tmp_path / "memory" / "MEMORY.md", max_chars=5000)
+    return MemoryStore(tmp_path / "memory" / "janet" / "MEMORY.md", max_chars=5000)
 
 
 @pytest.fixture
 def entry():
-    return FakeEntry(
-        data={
-            CONF_NAME: "janet",
-            CONF_SLUG: "janet",
-            CONF_MAX_CHARS: 5000,
-            CONF_EXPOSE_TOOLS: True,
-        }
+    return FakeEntry(data={CONF_MAX_CHARS: 5000})
+
+
+@pytest.fixture
+def prompt_api(hass_stub, store, entry):
+    return MemoryAPI(
+        hass=hass_stub,
+        id="memory_janet",
+        name="janet",
+        store=store,
+        entry=entry,
+        provide_prompt=True,
+        provide_tools=False,
     )
 
 
 @pytest.fixture
-def api(hass_stub, store, entry):
+def write_api(hass_stub, store, entry):
     return MemoryAPI(
         hass=hass_stub,
-        id=MemoryAPI.instance_id("janet"),
+        id="memory_janet_write",
         name="janet",
         store=store,
         entry=entry,
+        provide_prompt=False,
+        provide_tools=True,
     )
 
 
@@ -61,43 +64,58 @@ def llm_context():
     )
 
 
-async def test_empty_memory_injects_nothing(api, llm_context):
-    instance = await api.async_get_api_instance(llm_context)
+def test_display_names_are_clear(prompt_api, write_api):
+    assert prompt_api.name == "Memory (janet)"
+    assert write_api.name == "Memory write (janet)"
+
+
+def test_agent_slug_derives_from_entity_id():
+    assert agent_slug("conversation.janet") == "janet"
+    assert agent_slug("conversation.foo") == "foo"
+
+
+async def test_empty_memory_injects_nothing(prompt_api, llm_context):
+    instance = await prompt_api.async_get_api_instance(llm_context)
     assert instance.api_prompt == ""
 
 
-async def test_memory_is_injected_with_usage(api, store, llm_context):
+async def test_memory_is_injected_with_usage(prompt_api, store, llm_context):
     fact = "Tony prefers concise replies."
     await store.async_add(fact)
-    instance = await api.async_get_api_instance(llm_context)
+    instance = await prompt_api.async_get_api_instance(llm_context)
     assert fact in instance.api_prompt
     assert f"[Memory usage: {len(fact)}/5000 characters]" in instance.api_prompt
     assert "# Long-term memory" in instance.api_prompt
 
 
-async def test_tools_present_when_enabled(api, llm_context):
-    instance = await api.async_get_api_instance(llm_context)
+async def test_prompt_instance_has_no_tools(prompt_api, llm_context):
+    instance = await prompt_api.async_get_api_instance(llm_context)
+    assert instance.tools == []
+
+
+async def test_write_instance_has_tools_but_no_prompt(write_api, store, llm_context):
+    await store.async_add("something known")
+    instance = await write_api.async_get_api_instance(llm_context)
+    assert instance.api_prompt == ""
     names = {tool.name for tool in instance.tools}
     assert names == {"memory_add", "memory_replace", "memory_remove"}
 
 
-async def test_tools_absent_when_opt_in_off(api, entry, llm_context):
-    entry.options[CONF_EXPOSE_TOOLS] = False
-    instance = await api.async_get_api_instance(llm_context)
-    assert instance.tools == []
+async def test_instances_share_one_file(prompt_api, write_api, store, llm_context):
+    result = await write_api.async_get_api_instance(llm_context)
+    add_tool = next(t for t in result.tools if t.name == "memory_add")
+    await add_tool.async_call(
+        None,
+        llm.ToolInput(tool_name="memory_add", tool_args={"content": "wired fact"}),
+        llm_context,
+    )
+    prompt_instance = await prompt_api.async_get_api_instance(llm_context)
+    assert "wired fact" in prompt_instance.api_prompt
 
 
-async def test_options_override_cap_and_sync_store(api, store, entry, llm_context):
+async def test_options_override_cap_and_sync_store(prompt_api, store, entry, llm_context):
     entry.options[CONF_MAX_CHARS] = 1200
-    instance = await api.async_get_api_instance(llm_context)
+    await prompt_api.async_get_api_instance(llm_context)
     assert store.max_chars == 1200
-    # Cap flows through to the store: a 1300-char add now fails
-    from ha_assist_memory.store import MemoryStoreError
-
     with pytest.raises(MemoryStoreError, match="Memory is full"):
         await store.async_add("q" * 1300)
-    assert instance  # instance built before the failing add
-
-
-async def test_api_instance_id_is_predictable():
-    assert MemoryAPI.instance_id("janet") == "memory_janet"

@@ -3,28 +3,21 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "One character-capped long-term memory file, scoped to this entry. Point an assistant's LLM API settings at this memory's API instance (memory_SCOPE) to give it this memory.",
-        "data": {
-          "name": "Memory scope name (e.g. janet)",
-          "max_chars": "Maximum characters (cap)",
-          "expose_tools": "Expose memory write tools to the agent"
-        }
+        "description": "Adds a character-capped long-term memory for every conversation agent, in files under the memory directory named after each agent. Each agent chooses what it gets in its OWN LLM API settings: \"Memory (agent)\" injects the memory into its prompt (read-only); \"Memory write (agent)\" exposes the write tools. Select both for read-write memory.",
+        "data": {}
       }
     },
     "abort": {
-      "already_configured": "This memory scope is already configured."
-    },
-    "error": {
-      "empty_name": "Name must not be empty."
+      "already_configured": "Assist Memory is already set up. Configure per-agent selection in each conversation agent's LLM API settings."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Assist Memory options",
+        "description": "The character cap applies to every agent's memory file.",
         "data": {
-          "max_chars": "Maximum characters (cap)",
-          "expose_tools": "Expose memory write tools to the agent"
+          "max_chars": "Maximum characters per memory file (cap)"
         }
       }
     }

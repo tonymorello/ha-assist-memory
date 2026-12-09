@@ -1,24 +1,19 @@
-"""The LLM API surface: prompt injection plus optional memory tools.
+"""The LLM API surface: prompt injection and memory write tools, separately.
 
-Registered as an ``llm.API`` per config entry. Only a conversation agent that
-selects this API instance (by id, in its own LLM API settings) ever sees this
-memory — scoping is structural, not enforced at runtime. Home Assistant core
-appends ``api_prompt`` to the agent's system prompt automatically, so memory
-is injected into every turn without the conversation integration doing
-anything.
+Per conversation agent the integration registers two API instances sharing one
+file: ``memory_<agent>`` injects the memory into the agent's system prompt
+(Home Assistant core appends ``api_prompt`` automatically) and offers no
+tools; ``memory_<agent>_write`` offers the write tools and injects nothing.
+Agents select either or both in their LLM API settings — the selection is the
+opt-in, and composing both yields read-write memory without duplicating the
+memory block.
 """
 
 from __future__ import annotations
 
 from homeassistant.helpers import llm
 
-from .const import (
-    API_ID_PREFIX,
-    CONF_MAX_CHARS,
-    CONF_EXPOSE_TOOLS,
-    DEFAULT_EXPOSE_TOOLS,
-    DEFAULT_MAX_CHARS,
-)
+from .const import API_ID_PREFIX, CONF_MAX_CHARS, DEFAULT_MAX_CHARS
 from .memory_tools import memory_tools
 from .store import MemoryStore
 
@@ -30,8 +25,13 @@ _PROMPT_HEADER = (
 )
 
 
+def agent_slug(entity_id: str) -> str:
+    """Scope slug from a conversation entity id (conversation.janet -> janet)."""
+    return entity_id.partition(".")[2]
+
+
 class MemoryAPI(llm.API):
-    """An LLM API exposing one agent-scoped memory file."""
+    """An LLM API exposing one agent-scoped memory file (prompt, tools, or both)."""
 
     def __init__(
         self,
@@ -40,47 +40,42 @@ class MemoryAPI(llm.API):
         name: str,
         store: MemoryStore,
         entry,
+        *,
+        provide_prompt: bool = True,
+        provide_tools: bool = False,
     ) -> None:
-        super().__init__(hass=hass, id=id, name=f"Memory ({name})")
+        label = "Memory write" if provide_tools else "Memory"
+        super().__init__(hass=hass, id=id, name=f"{label} ({name})")
         self._store = store
         self._entry = entry
+        self._provide_prompt = provide_prompt
+        self._provide_tools = provide_tools
 
-    @property
-    def api_id(self) -> str:
-        """The API instance id used in agent LLM API settings."""
-        return self.id
-
-    @staticmethod
-    def instance_id(slug: str) -> str:
-        """Predictable API id for an entry slug."""
-        return f"{API_ID_PREFIX}{slug}"
-
-    def _settings(self) -> tuple[int, bool]:
+    def _max_chars(self) -> int:
         data = {**self._entry.data, **self._entry.options}
         try:
-            max_chars = int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
+            return int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
         except (TypeError, ValueError):
-            max_chars = DEFAULT_MAX_CHARS
-        expose = bool(data.get(CONF_EXPOSE_TOOLS, DEFAULT_EXPOSE_TOOLS))
-        return max_chars, expose
+            return DEFAULT_MAX_CHARS
 
     async def async_get_api_instance(
         self, llm_context: llm.LLMContext
     ) -> llm.APIInstance:
-        max_chars, expose_tools = self._settings()
+        max_chars = self._max_chars()
         self._store.max_chars = max_chars
 
-        content = await self._store.async_read()
         api_prompt = ""
-        if content:
-            api_prompt = (
-                f"{_PROMPT_HEADER}\n\n{content}\n\n"
-                f"[Memory usage: {len(content)}/{max_chars} characters]"
-            )
+        if self._provide_prompt:
+            content = await self._store.async_read()
+            if content:
+                api_prompt = (
+                    f"{_PROMPT_HEADER}\n\n{content}\n\n"
+                    f"[Memory usage: {len(content)}/{max_chars} characters]"
+                )
 
         return llm.APIInstance(
             api=self,
             api_prompt=api_prompt,
             llm_context=llm_context,
-            tools=memory_tools(self._store) if expose_tools else [],
+            tools=memory_tools(self._store) if self._provide_tools else [],
         )
