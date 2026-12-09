@@ -9,28 +9,22 @@ to carry at all times; memory too large to carry is not worth carrying.
 
 ## How it works
 
-Add the integration **once**. It registers, for every conversation agent, two
-API instances backed by the same file at `<config>/memory/<agent>/MEMORY.md`
-— named after the agent, created automatically, kept in sync with the entity
-registry (added, removed, renamed agents are handled):
+Add the integration **once**. It registers, for every conversation agent, one
+API instance backed by a file at `<config>/memory/<agent>/MEMORY.md` — named
+after the agent, created automatically, kept in sync with the entity registry
+(added, removed, renamed agents are handled):
 
 | Instance id | UI name | What it gives the agent |
 | --- | --- | --- |
-| `memory_<agent>` | **Memory (agent)** | Injects the memory file into the agent's system prompt. No tools — read-only memory. |
-| `memory_<agent>_write` | **Memory write (agent)** | Exposes the write tools. Injects nothing. |
+| `memory_<agent>` | **Memory (agent)** | Injects the memory file into the agent's system prompt AND exposes the write tools. |
 
 Home Assistant core appends an API instance's `api_prompt` to the system
 prompt of any conversation agent that selects it — so injection happens on
 **every turn**, without the conversation integration doing anything special.
 
-Selection happens **in each conversation agent's own settings**, not in this
-integration:
-
-- Select **Memory (agent)** only → remembers, cannot write.
-- Select **Memory write (agent)** only → can write, sees no memory section.
-- Select **both** → full read-write memory. The instances compose: each
-  contributes only what the other lacks, so the memory block never appears
-  twice.
+Selection happens **in each conversation agent's own settings**, and it is
+all-or-nothing: selecting **Memory (agent)** gives the agent its memory
+(prompt + tools); not selecting it leaves the agent exactly as it was.
 
 Scoping is structural: an agent touches a memory only if its own
 configuration selects its instance. There is no bleeding over between agents.
@@ -46,7 +40,7 @@ configuration selects its instance. There is no bleeding over between agents.
   contents under a framing header plus a usage line
   (`[Memory usage: 1240/5000 characters]`) so a crowded memory is visible and
   actionable.
-- **Tools** (via the write instance):
+- **Tools** (available whenever memory is selected):
   - `memory_add(content)` — append a durable fact.
   - `memory_replace(old_text, new_text)` — exact-match replacement of one entry.
   - `memory_remove(old_text)` — delete one entry.
@@ -57,12 +51,11 @@ configuration selects its instance. There is no bleeding over between agents.
 1. Install (copy `custom_components/ha_assist_memory` into your Home
    Assistant config directory), restart.
 2. Add the **Assist Memory** integration — one entry, no per-agent config.
-3. In each assistant's configuration, select its instances in the **LLM
-   APIs** field: **Memory (agent)** for read-only, **Memory write (agent)**
-   for tools, both for full memory (recommended for capable models).
-4. The agent now begins every turn knowing what you put in its memory, and —
-   if you selected the write instance — can update it when it learns
-   something durable.
+3. In each assistant's configuration, select **Memory (agent)** in the
+   **LLM APIs** field to enable its memory. Leave it unselected to keep the
+   agent memoryless.
+4. The agent now begins every turn knowing what you put in its memory, and
+   can update it when it learns something durable.
 
 ## Notes
 

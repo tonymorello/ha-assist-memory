@@ -1,11 +1,11 @@
 """Assist Memory: per-agent long-term memory for Home Assistant assistants.
 
-One config entry. For every conversation agent the integration registers two
-named API instances backed by the same character-capped file at
+One config entry. For every conversation agent the integration registers one
+named API instance backed by a character-capped file at
 ``<config>/memory/<agent>/MEMORY.md``: ``memory_<agent>`` injects the memory
-into the agent's system prompt, and ``memory_<agent>_write`` exposes the
-write tools. Each conversation agent selects what it wants, in its own LLM
-API settings; the integration itself has no per-agent switches.
+into the agent's system prompt and exposes the write tools. An agent enables
+memory by selecting its instance in its own LLM API settings; agents that
+don't select it are untouched.
 """
 
 from __future__ import annotations
@@ -31,8 +31,6 @@ from .store import MemoryStore
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-_WRITE_SUFFIX = "_write"
-
 
 class MemoryManager:
     """Registers memory API instances for conversation agents."""
@@ -57,28 +55,14 @@ class MemoryManager:
         slug = agent_slug(entity_id)
         path = self._base_dir / slug / MEMORY_FILENAME
         store = MemoryStore(path, max_chars=self._max_chars())
-        prompt_api = MemoryAPI(
+        api = MemoryAPI(
             hass=self._hass,
             id=f"{API_ID_PREFIX}{slug}",
             name=name,
             store=store,
             entry=self._entry,
-            provide_prompt=True,
-            provide_tools=False,
         )
-        write_api = MemoryAPI(
-            hass=self._hass,
-            id=f"{API_ID_PREFIX}{slug}{_WRITE_SUFFIX}",
-            name=name,
-            store=store,
-            entry=self._entry,
-            provide_prompt=False,
-            provide_tools=True,
-        )
-        self._instances[entity_id] = (
-            llm.async_register_api(self._hass, prompt_api),
-            llm.async_register_api(self._hass, write_api),
-        )
+        self._instances[entity_id] = (llm.async_register_api(self._hass, api),)
 
     def _unregister(self, entity_id: str) -> None:
         for unsub in self._instances.pop(entity_id, ()):
