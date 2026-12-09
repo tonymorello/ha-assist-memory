@@ -9,29 +9,32 @@ to carry at all times; memory too large to carry is not worth carrying.
 
 ## How it works
 
-Add the integration **once**. It registers, for every conversation agent, one
-API instance backed by a file at `<config>/memory/<agent>/MEMORY.md` — named
-after the agent, created automatically, kept in sync with the entity registry
-(added, removed, renamed agents are handled):
+Add the integration **once**. It registers a single API instance,
+**"Memory Management"** — the same shape ha-ai-memory used. At each turn the
+agent's identity comes from the LLM context (its conversation integration's
+domain), and memory is served from that agent's own file at
+`<config>/memory/<agent>/MEMORY.md`, created lazily on first write:
 
 | Instance id | UI name | What it gives the agent |
 | --- | --- | --- |
-| `memory_<agent>` | **Memory (agent)** | Injects the memory file into the agent's system prompt AND exposes the write tools. |
+| `memory` | **Memory Management** | Injects the agent's own memory file into its system prompt AND exposes the write tools. |
 
 Home Assistant core appends an API instance's `api_prompt` to the system
 prompt of any conversation agent that selects it — so injection happens on
 **every turn**, without the conversation integration doing anything special.
 
 Selection happens **in each conversation agent's own settings**, and it is
-all-or-nothing: selecting **Memory (agent)** gives the agent its memory
+all-or-nothing: selecting **Memory Management** gives the agent its memory
 (prompt + tools); not selecting it leaves the agent exactly as it was.
 
-Scoping is structural: an agent touches a memory only if its own
-configuration selects its instance. There is no bleeding over between agents.
+Scoping is automatic per conversation integration: files never bleed between
+different integrations. Agents that share one integration (e.g. multiple
+subentries of the same provider) share its file — identity comes from the LLM
+context, which carries the integration, not the subentry.
 
-- **Storage**: `<config>/memory/<agent>/MEMORY.md`, named after the agent,
-  created on first write. Entries separated by `§`, written atomically
-  (temp file + rename), serialized with a lock.
+- **Storage**: `<config>/memory/<agent>/MEMORY.md`, keyed by the agent's
+  conversation integration, created on first write. Entries separated by `§`,
+  written atomically (temp file + rename), serialized with a lock.
 - **Cap**: hard character limit per file (default 5000, adjustable in the
   integration's options). Checked on the final state of every write — an
   overflowing write fails and tells the agent to consolidate in one
@@ -51,7 +54,7 @@ configuration selects its instance. There is no bleeding over between agents.
 1. Install (copy `custom_components/ha_assist_memory` into your Home
    Assistant config directory), restart.
 2. Add the **Assist Memory** integration — one entry, no per-agent config.
-3. In each assistant's configuration, select **Memory (agent)** in the
+3. In each assistant's configuration, select **Memory Management** in the
    **LLM APIs** field to enable its memory. Leave it unselected to keep the
    agent memoryless.
 4. The agent now begins every turn knowing what you put in its memory, and

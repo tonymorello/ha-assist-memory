@@ -1,10 +1,12 @@
-"""Tests for the LLM API surface (single memory instance: prompt + tools)."""
+"""Tests for the single Memory Management API (per-platform scoping)."""
+
+from types import SimpleNamespace
 
 import pytest
 
 from ha_assist_memory.const import CONF_MAX_CHARS
-from ha_assist_memory.llm_api import MemoryAPI, agent_slug
-from ha_assist_memory.store import MemoryStore, MemoryStoreError
+from ha_assist_memory.llm_api import MemoryAPI
+from ha_assist_memory.store import MemoryStoreError
 
 from homeassistant.helpers import llm
 
@@ -16,8 +18,8 @@ class FakeEntry:
 
 
 @pytest.fixture
-def store(tmp_path):
-    return MemoryStore(tmp_path / "memory" / "janet" / "MEMORY.md", max_chars=5000)
+def hass_config(tmp_path):
+    return SimpleNamespace(config=SimpleNamespace(config_dir=str(tmp_path)))
 
 
 @pytest.fixture
@@ -26,20 +28,20 @@ def entry():
 
 
 @pytest.fixture
-def api(hass_stub, store, entry):
-    return MemoryAPI(
-        hass=hass_stub,
-        id="memory_janet",
-        name="janet",
-        store=store,
-        entry=entry,
-    )
+def manager(hass_config, entry):
+    from ha_assist_memory import MemoryManager
+
+    return MemoryManager(hass_config, entry)
 
 
 @pytest.fixture
-def llm_context():
+def api(hass_config, manager, entry):
+    return MemoryAPI(hass_config, manager, entry)
+
+
+def llm_context(platform="local_openai_compatible"):
     return llm.LLMContext(
-        platform="test",
+        platform=platform,
         context=None,
         language="en",
         assistant="conversation",
@@ -47,46 +49,63 @@ def llm_context():
     )
 
 
-def test_display_name_is_agent_named(api):
-    assert api.name == "Memory (janet)"
+def test_api_identity(api):
+    assert api.id == "memory"
+    assert api.name == "Memory Management"
 
 
-def test_agent_slug_derives_from_entity_id():
-    assert agent_slug("conversation.janet") == "janet"
-    assert agent_slug("conversation.foo") == "foo"
+def test_store_is_created_per_platform_keyed_by_name(manager, tmp_path):
+    store = manager.store_for("janet_voice", 5000)
+    assert store.path == tmp_path / "memory" / "janet_voice" / "MEMORY.md"
+    # same platform returns the same store object
+    assert manager.store_for("janet_voice", 5000) is store
 
 
-async def test_empty_memory_injects_nothing_but_offers_tools(api, llm_context):
-    instance = await api.async_get_api_instance(llm_context)
+def test_unknown_platform_gets_its_own_store(manager):
+    store = manager.store_for(None, 5000)
+    assert store.path.parent.name == "unknown_agent"
+
+
+async def test_empty_memory_injects_nothing_but_offers_tools(api):
+    instance = await api.async_get_api_instance(llm_context())
     assert instance.api_prompt == ""
     names = {tool.name for tool in instance.tools}
     assert names == {"memory_add", "memory_replace", "memory_remove"}
 
 
-async def test_memory_is_injected_with_usage(api, store, llm_context):
+async def test_memory_is_injected_with_usage(api, manager):
     fact = "Tony prefers concise replies."
+    store = manager.store_for("local_openai_compatible", 5000)
     await store.async_add(fact)
-    instance = await api.async_get_api_instance(llm_context)
+    instance = await api.async_get_api_instance(llm_context())
     assert fact in instance.api_prompt
     assert f"[Memory usage: {len(fact)}/5000 characters]" in instance.api_prompt
     assert "# Long-term memory" in instance.api_prompt
 
 
-async def test_tool_write_flows_into_next_injection(api, llm_context):
-    instance = await api.async_get_api_instance(llm_context)
+async def test_platforms_do_not_bleed_over(api, manager):
+    store_a = manager.store_for("local_openai_compatible", 5000)
+    await store_a.async_add("janet knows this")
+    instance_b = await api.async_get_api_instance(llm_context("hermes_conversation"))
+    assert instance_b.api_prompt == ""
+
+
+async def test_tool_write_flows_into_next_injection(api):
+    instance = await api.async_get_api_instance(llm_context())
     add_tool = next(t for t in instance.tools if t.name == "memory_add")
     await add_tool.async_call(
         None,
         llm.ToolInput(tool_name="memory_add", tool_args={"content": "wired fact"}),
-        llm_context,
+        llm_context(),
     )
-    second = await api.async_get_api_instance(llm_context)
+    second = await api.async_get_api_instance(llm_context())
     assert "wired fact" in second.api_prompt
 
 
-async def test_options_override_cap_and_sync_store(api, store, entry, llm_context):
+async def test_options_override_cap_and_sync_store(api, manager, entry):
     entry.options[CONF_MAX_CHARS] = 1200
-    await api.async_get_api_instance(llm_context)
+    await api.async_get_api_instance(llm_context())
+    store = manager.store_for("local_openai_compatible", 1200)
     assert store.max_chars == 1200
     with pytest.raises(MemoryStoreError, match="Memory is full"):
         await store.async_add("q" * 1300)

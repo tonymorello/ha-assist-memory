@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "Adds a character-capped long-term memory for every conversation agent, in files under the memory directory named after each agent. Each agent enables memory in its OWN LLM API settings by selecting \"Memory (agent)\" — which injects the memory into its prompt and exposes the memory tools. Agents that do not select it have no memory.",
+        "description": "Long-term memory for conversation assistants, in flat files named after each agent's conversation integration under the memory directory. Select \"Memory Management\" in an assistant's OWN LLM API settings to enable its memory: the file is injected into its prompt on every turn and memory tools let it update the file. Agents that do not select it have no memory.",
         "data": {}
       }
     },

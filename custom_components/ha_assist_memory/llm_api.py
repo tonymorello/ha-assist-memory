@@ -1,20 +1,19 @@
-"""The LLM API surface: memory prompt injection plus the write tools.
+"""The LLM API surface: memory injection plus write tools, one entry point.
 
-One instance per conversation agent, named after the agent. An agent opts in
-by selecting ``memory_<agent>`` in its LLM API settings — that single
-selection enables the memory (injection and tools together); not selecting it
-leaves the agent untouched. Home Assistant core appends ``api_prompt`` to the
-selecting agent's system prompt automatically, so memory is injected into
-every turn without the conversation integration doing anything.
+A single API instance ("Memory Management") is registered once — the same
+shape ha-ai-memory used. Agent identity is derived at call time from
+``llm_context.platform`` (the conversation integration's domain), and each
+agent gets its own character-capped file keyed by it. Selecting the API in an
+agent's LLM API settings enables memory for that agent; injection happens on
+every turn because Home Assistant core appends ``api_prompt`` automatically.
 """
 
 from __future__ import annotations
 
 from homeassistant.helpers import llm
 
-from .const import API_ID_PREFIX, CONF_MAX_CHARS, DEFAULT_MAX_CHARS
+from .const import CONF_MAX_CHARS, DEFAULT_MAX_CHARS
 from .memory_tools import memory_tools
-from .store import MemoryStore
 
 _PROMPT_HEADER = (
     "# Long-term memory\n\n"
@@ -24,17 +23,12 @@ _PROMPT_HEADER = (
 )
 
 
-def agent_slug(entity_id: str) -> str:
-    """Scope slug from a conversation entity id (conversation.janet -> janet)."""
-    return entity_id.partition(".")[2]
-
-
 class MemoryAPI(llm.API):
-    """An LLM API exposing one agent-scoped memory file (prompt + tools)."""
+    """An LLM API exposing per-agent memory files."""
 
-    def __init__(self, hass, id: str, name: str, store: MemoryStore, entry) -> None:
-        super().__init__(hass=hass, id=id, name=f"Memory ({name})")
-        self._store = store
+    def __init__(self, hass, manager, entry) -> None:
+        super().__init__(hass=hass, id="memory", name="Memory Management")
+        self._manager = manager
         self._entry = entry
 
     def _max_chars(self) -> int:
@@ -48,9 +42,9 @@ class MemoryAPI(llm.API):
         self, llm_context: llm.LLMContext
     ) -> llm.APIInstance:
         max_chars = self._max_chars()
-        self._store.max_chars = max_chars
+        store = self._manager.store_for(llm_context.platform, max_chars)
 
-        content = await self._store.async_read()
+        content = await store.async_read()
         api_prompt = ""
         if content:
             api_prompt = (
@@ -62,5 +56,5 @@ class MemoryAPI(llm.API):
             api=self,
             api_prompt=api_prompt,
             llm_context=llm_context,
-            tools=memory_tools(self._store),
+            tools=memory_tools(store),
         )
