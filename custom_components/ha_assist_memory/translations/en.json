@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "One character-capped long-term memory file, scoped to this entry. Point an assistant's LLM API settings at \"memory_<name>\" to give it this memory.",
+        "description": "One character-capped long-term memory file, scoped to this entry. Point an assistant's LLM API settings at `memory_<name>` to give it this memory.",
         "data": {
           "name": "Memory scope name (e.g. janet)",
           "max_chars": "Maximum characters (cap)",
