@@ -1,0 +1,12 @@
+{
+  "domain": "ha_assist_memory",
+  "name": "Assist Memory",
+  "after_dependencies": ["conversation"],
+  "codeowners": ["@tmorello"],
+  "config_flow": true,
+  "documentation": "https://github.com/tmorello/ha-assist-memory",
+  "iot_class": "calculated",
+  "min_ha_version": "2025.2.0",
+  "requirements": [],
+  "version": "0.1.0"
+}

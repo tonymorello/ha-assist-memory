@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Assist Memory",
+        "description": "One character-capped long-term memory file, scoped to this entry. Point an assistant's LLM API settings at \"memory_<name>\" to give it this memory.",
+        "data": {
+          "name": "Memory scope name (e.g. janet)",
+          "max_chars": "Maximum characters (cap)",
+          "expose_tools": "Expose memory write tools to the agent"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This memory scope is already configured."
+    },
+    "error": {
+      "empty_name": "Name must not be empty."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Assist Memory options",
+        "data": {
+          "max_chars": "Maximum characters (cap)",
+          "expose_tools": "Expose memory write tools to the agent"
+        }
+      }
+    }
+  }
+}
