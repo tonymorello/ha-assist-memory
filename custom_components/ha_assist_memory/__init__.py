@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any, Callable
+from typing import Callable
 
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
@@ -224,7 +224,7 @@ async def async_setup_entry(
 
     signature = tuple((o["value"], o["label"]) for o in bank_options(entry))
 
-    def on_entry_change(change: Any, reason: Any = None) -> None:
+    async def on_entry_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
         nonlocal signature
         current = tuple(
             (o["value"], o["label"]) for o in bank_options(entry)
