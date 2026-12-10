@@ -25,4 +25,17 @@ LEGACY_CONTENT_FIELD = "content"
 ENTRY_SEPARATOR = "§"
 
 EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
+
+# The human-facing surface mirrors the agent's tools: read the bank, then add,
+# edit or delete one entry. Every write names the bank, and names the entry by
+# the same id the agent cites.
+SERVICE_LIST = "list"
+SERVICE_ADD = "add"
+SERVICE_UPDATE = "update"
+SERVICE_REMOVE = "remove"
 SERVICE_SET = "set"
+
+CONF_BANK_ID = "memory_bank_id"
+CONF_ENTRY_ID = "memory_id"
+CONF_CONTENT = "content"
+CONF_TEXT = "text"

@@ -17,9 +17,11 @@ don't select the API are untouched.
 
 Memories are structured entries with stable ids, and each bank has its own
 character cap; a write that would overflow it fails instead of truncating.
-Every bank is an entity showing usage of its own cap; the ``set`` service
-offers the banks in a dropdown, and the bank settings dialog configures the
-bank itself (its memory is written through the service or the agent's tools).
+Every bank is an entity showing usage of its own cap, and the bank settings
+dialog configures the bank itself. Its contents are read and written through
+services that mirror the agent's tools — ``list``, ``add``, ``update``,
+``remove`` — each naming the bank and, for a write to one entry, the entry's
+id; ``set`` replaces a whole bank in one call.
 """
 
 from __future__ import annotations
@@ -29,7 +31,12 @@ from typing import Callable
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceValidationError,
+    SupportsResponse,
+)
 from homeassistant.helpers import entity_registry as er, llm
 from homeassistant.helpers.selector import (
     SelectOptionDict,
@@ -40,9 +47,22 @@ from homeassistant.helpers.selector import (
 )
 
 from .const import (
+    CONF_BANK_ID,
     CONF_BOUND_ID,
+    CONF_CONTENT,
+    CONF_ENTRY_ID,
+    CONF_MEMORIES,
+    CONF_TEXT,
     DOMAIN,
+    ENTRY_CREATED,
+    ENTRY_ID,
+    ENTRY_TEXT,
+    ENTRY_UPDATED,
+    SERVICE_ADD,
+    SERVICE_LIST,
+    SERVICE_REMOVE,
     SERVICE_SET,
+    SERVICE_UPDATE,
     SUBENTRY_TYPE_BANK,
 )
 from .llm_api import MemoryAPI
@@ -156,11 +176,96 @@ class MemoryManager:
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
-            await self.store_for_bank(call.data["bank"]).async_replace_all(
-                call.data["content"]
+            await self.store_for_bank(call.data[CONF_BANK_ID]).async_replace_all(
+                call.data[CONF_CONTENT]
             )
         except MemoryStoreError as err:
             raise ServiceValidationError(str(err)) from err
+
+    def _target(self, call: ServiceCall) -> MemoryStore:
+        """The named bank, with nothing else inferred."""
+        return self.store_for_bank(call.data[CONF_BANK_ID])
+
+    def _named_entry(self, call: ServiceCall) -> tuple[MemoryStore, dict]:
+        """The named bank and the entry named inside it.
+
+        The pair is checked rather than the id alone: naming the bank and
+        getting it wrong should say so, not quietly edit a different bank's
+        entry that happens to carry that id.
+        """
+        store = self._target(call)
+        wanted = call.data[CONF_ENTRY_ID]
+        found = store.find(wanted)
+        if found is None:
+            known = ", ".join(
+                entry.get(ENTRY_ID, "?") for entry in store.entries()
+            )
+            raise ServiceValidationError(
+                f"No memory entry with id '{wanted}' in bank '{store.title}'. "
+                f"Known entries: {known or 'none'}."
+            )
+        return store, found
+
+    @staticmethod
+    def _written(store: MemoryStore, entry: dict) -> dict:
+        """What a write reports back: the entry, and the bank's new headroom."""
+        return {
+            "bank": store.title,
+            "id": entry.get(ENTRY_ID),
+            "text": entry.get(ENTRY_TEXT),
+            "used_chars": store.used(),
+            "max_chars": store.max_chars,
+        }
+
+    async def handle_list(self, call: ServiceCall) -> dict:
+        """Report a bank's entries, so ids can be read before being named."""
+        store = self._target(call)
+        return {
+            "bank": store.title,
+            "used_chars": store.used(),
+            "max_chars": store.max_chars,
+            "entries": [
+                {
+                    "id": entry.get(ENTRY_ID),
+                    "text": entry.get(ENTRY_TEXT),
+                    "created": entry.get(ENTRY_CREATED),
+                    "updated": entry.get(ENTRY_UPDATED),
+                }
+                for entry in store.entries()
+            ],
+        }
+
+    async def handle_add(self, call: ServiceCall) -> dict:
+        store = self._target(call)
+        try:
+            entry = await store.async_add(call.data[CONF_CONTENT])
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+        return self._written(store, entry)
+
+    async def handle_update(self, call: ServiceCall) -> dict:
+        store, existing = self._named_entry(call)
+        try:
+            entry = await store.async_update(
+                existing.get(ENTRY_ID), call.data[CONF_TEXT]
+            )
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+        return self._written(store, entry)
+
+    async def handle_remove(self, call: ServiceCall) -> dict:
+        store, existing = self._named_entry(call)
+        try:
+            remaining = await store.async_remove(existing.get(ENTRY_ID))
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+        return {
+            "bank": store.title,
+            "removed": existing.get(ENTRY_ID),
+            "entries": len(remaining),
+            "used_chars": store.used(),
+            "max_chars": store.max_chars,
+        }
 
 
 def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
@@ -172,22 +277,101 @@ def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
     ]
 
 
-def register_services(hass: HomeAssistant, entry: ConfigEntry, manager: MemoryManager) -> None:
-    """Register ``set`` with a dropdown of the currently existing banks."""
+def entry_options(entry: ConfigEntry) -> list[SelectOptionDict]:
+    """Live list of the entry's memory entries, for the id dropdowns.
+
+    An opaque id is not a choice a person can make, so the label names the
+    bank and opens with the fact itself. ``custom_value`` stays enabled: an id
+    typed from an automation or from ``list`` output is accepted even if this
+    dropdown was built before that entry existed.
+    """
+    options: list[SelectOptionDict] = []
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type != SUBENTRY_TYPE_BANK:
+            continue
+        for memory in subentry.data.get(CONF_MEMORIES, []):
+            text = " ".join(str(memory.get(ENTRY_TEXT) or "").split())[:48]
+            options.append(
+                SelectOptionDict(
+                    value=memory.get(ENTRY_ID, ""),
+                    label=f"{subentry.title}: {text}" if text else subentry.title,
+                )
+            )
+    return options
+
+
+def _bank_selector(entry: ConfigEntry) -> SelectSelector:
+    return SelectSelector(SelectSelectorConfig(options=bank_options(entry)))
+
+
+def _entry_selector(entry: ConfigEntry) -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(options=entry_options(entry), custom_value=True)
+    )
+
+
+def _text_selector() -> TextSelector:
+    return TextSelector(TextSelectorConfig(multiline=True))
+
+
+def service_signature(entry: ConfigEntry) -> tuple:
+    """What the service dropdowns currently offer, for change detection."""
+    return (
+        tuple((o["value"], o["label"]) for o in bank_options(entry)),
+        tuple((o["value"], o["label"]) for o in entry_options(entry)),
+    )
+
+
+def register_services(
+    hass: HomeAssistant, entry: ConfigEntry, manager: MemoryManager
+) -> None:
+    """Register the memory services with live dropdowns of banks and entries.
+
+    Service dialogs have static schemas, so the only way a dropdown can show
+    what exists now is to rebuild it when things change (see on_entry_change).
+    """
+    bank = _bank_selector(entry)
+    memory = _entry_selector(entry)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST,
+        manager.handle_list,
+        vol.Schema({vol.Required(CONF_BANK_ID): bank}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_ADD,
+        manager.handle_add,
+        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): _text_selector()}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_UPDATE,
+        manager.handle_update,
+        vol.Schema(
+            {
+                vol.Required(CONF_BANK_ID): bank,
+                vol.Required(CONF_ENTRY_ID): memory,
+                vol.Required(CONF_TEXT): _text_selector(),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REMOVE,
+        manager.handle_remove,
+        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_ENTRY_ID): memory}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_SET,
         manager.handle_set,
-        vol.Schema(
-            {
-                vol.Required("bank"): SelectSelector(
-                    SelectSelectorConfig(options=bank_options(entry))
-                ),
-                vol.Required("content"): TextSelector(
-                    TextSelectorConfig(multiline=True)
-                ),
-            }
-        ),
+        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): _text_selector()}),
     )
 
 
@@ -214,21 +398,19 @@ async def async_setup_entry(
     entry.async_on_unload(unregister)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
 
-    # Services expose the currently existing banks as a dropdown, kept
-    # live by re-registering whenever the bank set or titles change.
+    # Services offer the existing banks and entries in dropdowns, kept live by
+    # re-registering whenever either changes — including entries the agent
+    # writes, so the human surface never falls behind the memory.
     register_services(hass, entry, manager)
-    entry.async_on_unload(
-        lambda: hass.services.async_remove(DOMAIN, SERVICE_SET)
-    )
+    for name in (SERVICE_LIST, SERVICE_ADD, SERVICE_UPDATE, SERVICE_REMOVE, SERVICE_SET):
+        entry.async_on_unload(lambda name=name: hass.services.async_remove(DOMAIN, name))
 
-    signature = tuple((o["value"], o["label"]) for o in bank_options(entry))
+    signature = service_signature(entry)
 
     async def on_entry_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
         nonlocal signature
         manager.prune_stores()
-        current = tuple(
-            (o["value"], o["label"]) for o in bank_options(entry)
-        )
+        current = service_signature(entry)
         if current != signature:
             signature = current
             register_services(hass, entry, manager)

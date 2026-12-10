@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import FakeEntry, make_bank
-from ha_assist_memory import MemoryManager, bank_options
+from ha_assist_memory import MemoryManager, bank_options, entry_options
 from ha_assist_memory.const import CONF_MAX_CHARS, CONF_MEMORIES
 from ha_assist_memory.llm_api import MemoryAPI
 
@@ -251,7 +251,7 @@ def test_bank_options_lists_live_banks(manager):
 
 async def test_set_service_writes_entries_to_the_named_bank(manager, entry):
     await manager.handle_set(
-        SimpleNamespace(data={"bank": "b3", "content": "one fact\nsecond fact"})
+        SimpleNamespace(data={"memory_bank_id": "b3", "content": "one fact\nsecond fact"})
     )
     memories = entry.subentries["b3"].data[CONF_MEMORIES]
     assert [memory["text"] for memory in memories] == ["one fact", "second fact"]
@@ -262,7 +262,7 @@ async def test_set_service_respects_the_bank_cap(manager, entry):
 
     with pytest.raises(ServiceValidationError, match="Memory is full"):
         await manager.handle_set(
-            SimpleNamespace(data={"bank": "b2", "content": "y" * 500})
+            SimpleNamespace(data={"memory_bank_id": "b2", "content": "y" * 500})
         )
 
 
@@ -270,7 +270,7 @@ async def test_service_rejects_unknown_bank(manager):
     from homeassistant.core import ServiceValidationError
 
     with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
-        await manager.handle_set(SimpleNamespace(data={"bank": "nope", "content": "x"}))
+        await manager.handle_set(SimpleNamespace(data={"memory_bank_id": "nope", "content": "x"}))
 
 
 async def test_deleting_a_bank_deletes_its_memory(manager, entry):

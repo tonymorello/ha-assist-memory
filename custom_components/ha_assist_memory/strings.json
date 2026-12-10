@@ -45,19 +45,75 @@
     }
   },
   "services": {
-    "set": {
-      "name": "Set memory contents",
-      "description": "Replaces a memory bank's contents. Each non-empty line becomes a memory entry with a new id, or separate entries with the section marker (§); empty lines and control characters are dropped. The bank's character cap is enforced; deleting a bank deletes its memory. Use this for automations — the assistant writes its own entries with the memory tools.",
-      "fields": {
-        "content": {
-          "name": "Contents",
-          "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (§)."
-        },
-        "bank": {
-          "name": "Memory bank",
-          "description": "One of the existing memory banks."
-        }
+  "list": {
+    "name": "List memory entries",
+    "description": "Reports a memory bank's entries - their ids, text, and timestamps - and how much of the bank's character cap is in use. Read this before naming an id in edit or delete.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank to read."
+      }
+    }
+  },
+  "add": {
+    "name": "Add memory entry",
+    "description": "Adds one durable fact to a memory bank and returns the id it was given - the same id the assistant cites. Write facts as short declarative statements, not instructions to the assistant. The bank's cap is enforced: an overflowing write fails and asks for consolidation instead of truncating.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank to write to."
+      },
+      "content": {
+        "name": "Fact",
+        "description": "One durable fact, as a short declarative statement."
+      }
+    }
+  },
+  "update": {
+    "name": "Edit memory entry",
+    "description": "Rewrites one memory entry, identified by the id reported by list or by the assistant's tools. Pass the complete new text of the entry, not a fragment; its id and creation date are kept.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank the entry belongs to."
+      },
+      "memory_id": {
+        "name": "Memory entry",
+        "description": "The entry to rewrite."
+      },
+      "text": {
+        "name": "New text",
+        "description": "The complete new text of the entry."
+      }
+    }
+  },
+  "remove": {
+    "name": "Delete memory entry",
+    "description": "Deletes one memory entry, identified by the id reported by list or by the assistant's tools, and reports what remains. Deleting a bank deletes all of its memory.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank the entry belongs to."
+      },
+      "memory_id": {
+        "name": "Memory entry",
+        "description": "The entry to delete."
+      }
+    }
+  },
+  "set": {
+    "name": "Set memory contents",
+    "description": "Replaces a memory bank's contents in one call. Each non-empty line becomes a memory entry with a new id, or separate entries with the section marker (\u00a7); empty lines and control characters are dropped. The bank's character cap is enforced. Use this for automations that rewrite a whole bank - add, update and remove cover single entries.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank to replace."
+      },
+      "content": {
+        "name": "Contents",
+        "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (\u00a7)."
       }
     }
   }
+}
 }

@@ -88,18 +88,36 @@ which subject a fact belongs to is a silent mistake.
   and the rendered `content` ride as attributes. Entities refresh on every
   mutation and disappear with the bank. State changes fire ordinary
   `state_changed` events, so automations can react to memory edits.
-- **Editing**: the bank's settings dialog (gear → Edit) changes its name, its
-  assigned assistant, and its cap. Memory itself is written by the agent's
-  tools or the `set` service; bank names must be unique within the integration
-  because they are the argument `memory_add` takes.
-- **Services**: `ha_assist_memory.set` replaces a bank's memories — the
-  automation path. It offers a dropdown of the existing banks (kept live by
-  re-registering when banks change) and a multiline content field. Human
-  input is normalized: one fact per line (no need to type the `§` marker),
-  or use `§` explicitly; empty lines and control characters are dropped. The
-  same atomic write and cap apply as to the agent's tools. (No `clear`
-  service: deleting a bank deletes its memory.) `set` is destructive — core
-  backups are the recovery surface.
+- **Editing**: the bank's settings dialog (gear → Edit) changes the bank — its
+  name, its assigned assistant, its cap — and not its contents. Contents are
+  edited through the services below or the agent's tools; bank names must be
+  unique within the integration because they are the argument `memory_add` takes.
+- **Services** mirror the agent's tools, so a person and an assistant address
+  the same entries the same way:
+  - `list(memory_bank_id)` — the bank's entries with their ids, text and
+    timestamps, plus usage against the cap. This is how you read an id.
+  - `add(memory_bank_id, content)` — append one fact, returning the id it was
+    given: the same id the assistant cites.
+  - `update(memory_bank_id, memory_id, text)` — rewrite one entry; its id and
+    creation date are kept.
+  - `remove(memory_bank_id, memory_id)` — delete one entry, reporting what
+    remains.
+  - `set(memory_bank_id, content)` — replace a whole bank in one call, for
+    automations. Human input is normalized: one fact per line (no need to type
+    the `§` marker), or use `§` explicitly; empty lines and control characters
+    are dropped. `set` is destructive — core backups are the recovery surface.
+  Every service names its bank, and a write to a single entry names that entry
+  by id; the pair is checked, so naming the wrong bank says so — and lists
+  what that bank actually holds — instead of editing a fact somewhere else.
+  The bank and entry dropdowns are rebuilt whenever either changes, including
+  entries the agent writes, so the human surface never falls behind the memory;
+  `memory_id` also accepts a typed id, so output from `list` is usable
+  directly. `list` always answers; the write services report their result when
+  the caller asks for a response (`response_variable` in an automation), which
+  is how a script captures the id a new entry got. The same atomic write and
+  cap apply as to the agent's tools: an overflowing write fails with the
+  consolidation message instead of truncating. (No `clear` service: deleting a
+  bank deletes its memory.)
 
 ## Notes
 
