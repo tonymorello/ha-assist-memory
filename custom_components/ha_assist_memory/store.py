@@ -1,84 +1,69 @@
-"""Character-capped markdown memory store.
+"""Character-capped memory stored IN the bank subentry.
 
-One plain ``MEMORY.md`` file per memory scope. Entries are separated by the
-``§`` marker (the Hermes Agent convention). The character cap is checked on
-the FINAL state of every write: a write that would overflow the cap fails and
-tells the caller to consolidate, it never silently truncates.
+The content lives in the bank's config-subentry data, which HA persists in
+its own config storage (backed up by core backups) — there is no separate
+file. Entries are separated by the ``§`` marker (the Hermes Agent
+convention). The character cap is checked on the FINAL state of every
+write: a write that would overflow the cap fails and tells the caller to
+consolidate, it never silently truncates.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
-import tempfile
-from pathlib import Path
 
-from .const import ENTRY_SEPARATOR
+from .const import CONTENT_FIELD, ENTRY_SEPARATOR, EVENT_MEMORY_UPDATED
 
 
 class MemoryStoreError(Exception):
     """Raised when a memory operation cannot be performed."""
 
 
-class MemoryStore:
-    """Small file-backed memory store with a hard character budget."""
+def _normalize(text: str) -> str:
+    """Reflow entries: trim each entry, drop empties, single separators."""
+    entries = [entry.strip() for entry in text.split(ENTRY_SEPARATOR)]
+    return ENTRY_SEPARATOR.join(entry for entry in entries if entry)
 
-    def __init__(self, path: Path, max_chars: int) -> None:
-        self._path = path
+
+def _normalize_human(text: str) -> str:
+    """Normalize human input without requiring the section marker.
+
+    If the marker is present, it is honored as the separator. Otherwise
+    each non-empty line becomes its own entry — the way people naturally
+    write a list. Control characters are dropped; entries are trimmed.
+    """
+    cleaned = "".join(ch for ch in text if ch == "\n" or ch >= " ")
+    if "§" in cleaned:
+        entries = [
+            entry.strip() for entry in cleaned.split("§") if entry.strip()
+        ]
+        return ENTRY_SEPARATOR.join(entries)
+    entries = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    return ENTRY_SEPARATOR.join(entries)
+
+
+class MemoryStore:
+    """The memory content of one bank subentry, with a hard character budget."""
+
+    def __init__(self, hass, entry, subentry_id, max_chars) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._subentry_id = subentry_id
+        self._max_chars = max_chars
         self._lock = asyncio.Lock()
-        self.max_chars = max_chars
-        # Optional callback invoked after every successful mutation.
-        self.on_change = None
 
     @property
-    def path(self) -> Path:
-        """Absolute path of the backing file."""
-        return self._path
+    def bank_id(self) -> str:
+        return self._subentry_id
 
-    def _read_sync(self) -> str:
+    @property
+    def max_chars(self) -> int:
+        getter = self._max_chars
+        value = getter() if callable(getter) else getter
         try:
-            return self._path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return ""
-
-    def _write_sync(self, text: str) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(self._path.parent), prefix=".mem-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(text)
-            os.replace(tmp, self._path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
-
-    @staticmethod
-    def _normalize(text: str) -> str:
-        """Reflow entries: trim each entry, drop empties, single separators."""
-        entries = [entry.strip() for entry in text.split(ENTRY_SEPARATOR)]
-        return ENTRY_SEPARATOR.join(entry for entry in entries if entry)
-
-    @staticmethod
-    def _normalize_human(text: str) -> str:
-        """Normalize human input without requiring the section marker.
-
-        If the marker is present, it is honored as the separator. Otherwise
-        each non-empty line becomes its own entry — the way people naturally
-        write a list. Control characters are dropped; entries are trimmed.
-        """
-        cleaned = "".join(
-            ch for ch in text if ch == "\n" or ch >= " "
-        )
-        if "§" in cleaned:
-            entries = [
-                entry.strip() for entry in cleaned.split("§") if entry.strip()
-            ]
-            return ENTRY_SEPARATOR.join(entries)
-        entries = [line.strip() for line in cleaned.splitlines() if line.strip()]
-        return ENTRY_SEPARATOR.join(entries)
+            return int(value)
+        except (TypeError, ValueError):
+            return 5000
 
     def _check_cap(self, candidate: str, operation: str) -> None:
         if len(candidate) > self.max_chars:
@@ -90,39 +75,35 @@ class MemoryStore:
 
     async def async_read(self) -> str:
         """Return the full memory contents ("" when nothing is stored)."""
-        async with self._lock:
-            return await asyncio.to_thread(self._read_sync)
+        subentry = self._entry.subentries.get(self._subentry_id)
+        if subentry is None:
+            return ""
+        return subentry.data.get(CONTENT_FIELD, "")
 
     async def async_clear(self) -> None:
-        """Empty the memory file (destructive)."""
+        """Empty the bank memory (destructive)."""
         async with self._lock:
-            await asyncio.to_thread(self._write_sync, "")
-        if self.on_change:
-            self.on_change()
+            self._write("")
 
     async def async_set(self, content: str) -> None:
         """Replace the whole memory contents (human edit path)."""
-        candidate = self._normalize_human(content)
+        candidate = _normalize_human(content)
         self._check_cap(candidate, "set")
         async with self._lock:
-            await asyncio.to_thread(self._write_sync, candidate)
-        if self.on_change:
-            self.on_change()
+            self._write(candidate)
 
     async def async_add(self, content: str) -> str:
         """Append a new entry. Returns the resulting memory contents."""
-        entry = content.strip()
+        entry = _normalize_human(content)
         if not entry:
             raise MemoryStoreError("Cannot add an empty memory entry.")
         async with self._lock:
-            current = await asyncio.to_thread(self._read_sync)
+            current = await self.async_read()
             candidate = (
                 current + ENTRY_SEPARATOR + entry if current else entry
             )
             self._check_cap(candidate, "add")
-            await asyncio.to_thread(self._write_sync, candidate)
-            if self.on_change:
-                self.on_change()
+            self._write(candidate)
             return candidate
 
     async def async_replace(self, old_text: str, new_text: str) -> str:
@@ -136,7 +117,7 @@ class MemoryStore:
                 "new_text must not be empty; use the remove operation instead."
             )
         async with self._lock:
-            current = await asyncio.to_thread(self._read_sync)
+            current = await self.async_read()
             count = current.count(old)
             if count == 0:
                 raise MemoryStoreError(
@@ -148,11 +129,9 @@ class MemoryStore:
                     "old_text matches multiple entries; pass a longer span "
                     "that identifies exactly one."
                 )
-            candidate = self._normalize(current.replace(old, new))
+            candidate = _normalize(current.replace(old, new))
             self._check_cap(candidate, "replace")
-            await asyncio.to_thread(self._write_sync, candidate)
-            if self.on_change:
-                self.on_change()
+            self._write(candidate)
             return candidate
 
     async def async_remove(self, old_text: str) -> str:
@@ -161,7 +140,7 @@ class MemoryStore:
         if not old:
             raise MemoryStoreError("old_text must not be empty.")
         async with self._lock:
-            current = await asyncio.to_thread(self._read_sync)
+            current = await self.async_read()
             count = current.count(old)
             if count == 0:
                 raise MemoryStoreError(
@@ -173,8 +152,15 @@ class MemoryStore:
                     "old_text matches multiple entries; pass a longer span "
                     "that identifies exactly one."
                 )
-            candidate = self._normalize(current.replace(old, ""))
-            await asyncio.to_thread(self._write_sync, candidate)
-            if self.on_change:
-                self.on_change()
+            candidate = _normalize(current.replace(old, ""))
+            self._write(candidate)
             return candidate
+
+    def _write(self, content: str) -> None:
+        subentry = self._entry.subentries.get(self._subentry_id)
+        if subentry is None:
+            raise MemoryStoreError("This memory bank no longer exists.")
+        self._hass.config_entries.async_update_subentry(
+            self._entry, subentry, data={**subentry.data, CONTENT_FIELD: content}
+        )
+        self._hass.bus.async_fire(EVENT_MEMORY_UPDATED, {"bank": self._subentry_id})

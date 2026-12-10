@@ -6,14 +6,16 @@ assignment stores the agent's immutable entity-registry id, so renaming the
 agent, the bank, or switching integrations never breaks the link — and no
 name-based resolution is involved anywhere.
 
-At each turn the conversation entity is looked up in the entity registry;
-its id selects the bank, whose file at ``<config>/memory/<bank>/MEMORY.md``
-is injected into the agent's system prompt and mutated through the write
-tools. Agents with no bank assigned are memoryless; agents that don't
-select the API are untouched.
+The memory content itself lives IN the bank subentry: HA's config storage
+is the record, part of the core config and of core backups. No flat files.
 
-Every bank folder gets a diagnostic usage sensor, and the ``clear``/``set``
-services manage files by folder name.
+At each turn the conversation entity is looked up in the entity registry;
+its id selects the bank, whose content is injected into the agent's system
+prompt and mutated through the write tools. Agents with no bank assigned are
+memoryless; agents that don't select the API are untouched.
+
+Every bank is an entity showing usage of its character cap, and the
+``clear``/``set`` services target bank entities directly.
 """
 
 from __future__ import annotations
@@ -39,9 +41,9 @@ from .const import (
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
     CONF_STORAGE_KEY,
+    CONTENT_FIELD,
     DEFAULT_MAX_CHARS,
     DOMAIN,
-    EVENT_MEMORY_UPDATED,
     MEMORY_DIR_NAME,
     MEMORY_FILENAME,
     SERVICE_CLEAR,
@@ -62,49 +64,6 @@ class MemoryManager:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self._hass = hass
         self._entry = entry
-        self._base_dir = Path(hass.config.config_dir) / MEMORY_DIR_NAME
-        self._stores: dict[str, MemoryStore] = {}
-        self._bank_keys: set[str] = set()
-
-    @staticmethod
-    def live_bank_keys(entry: ConfigEntry) -> set[str]:
-        """Storage keys still referenced by an existing bank."""
-        return {
-            subentry.data[CONF_STORAGE_KEY]
-            for subentry in entry.subentries.values()
-            if subentry.subentry_type == SUBENTRY_TYPE_BANK
-            and subentry.data.get(CONF_STORAGE_KEY)
-        }
-
-    async def sync_bank_deletions(self) -> None:
-        """Delete folders of banks that no longer exist (update listener).
-
-        Deleting a bank deletes its memory: folders no longer referenced by
-        any bank are removed; a folder still shared by another bank stays.
-        """
-        live = self.live_bank_keys(self._entry)
-        for scope in self._bank_keys - live:
-            await self.async_delete_scope(scope)
-        self._bank_keys = live
-
-    async def async_delete_scope(self, scope: str) -> None:
-        """Remove one scope's directory and its store, and notify sensors."""
-        target = self._base_dir / scope
-
-        def _remove() -> None:
-            if target.is_dir():
-                shutil.rmtree(target, ignore_errors=True)
-
-        await self._hass.async_add_executor_job(_remove)
-        self._stores.pop(scope, None)
-        self._hass.bus.async_fire(EVENT_MEMORY_UPDATED, {"scope": scope, "deleted": True})
-
-    async def async_setup_banks(self) -> None:
-        self._bank_keys = self.live_bank_keys(self._entry)
-
-    @property
-    def base_dir(self) -> Path:
-        return self._base_dir
 
     def max_chars(self) -> int:
         data = {**self._entry.data, **self._entry.options}
@@ -112,6 +71,13 @@ class MemoryManager:
             return int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
         except (TypeError, ValueError):
             return DEFAULT_MAX_CHARS
+
+    def content_of(self, subentry_id: str) -> str:
+        """Current memory content of a bank (for its entity)."""
+        subentry = self._entry.subentries.get(subentry_id)
+        if subentry is None:
+            return ""
+        return subentry.data.get(CONTENT_FIELD, "")
 
     def _registry_entry(self, entity_id: str):
         """Entity registry entry for an id, or None (stub hass in tests)."""
@@ -141,29 +107,17 @@ class MemoryManager:
                 return subentry
         return None
 
-    def store_for_scope(self, scope: str, max_chars: int) -> MemoryStore:
-        """The store for a bank folder (or a service-named scope)."""
-        store = self._stores.get(scope)
-        if store is None:
-            path = self._base_dir / scope / MEMORY_FILENAME
-            store = MemoryStore(path, max_chars=max_chars)
-            store.on_change = lambda: self._hass.bus.async_fire(
-                EVENT_MEMORY_UPDATED, {"scope": scope}
-            )
-            self._stores[scope] = store
-        store.max_chars = max_chars
-        return store
-
     def store_for_call(self, platform: str | None) -> MemoryStore | None:
         """The calling agent's bank store, or None when no bank matches."""
         bank = self.bank_for_call(platform)
         if bank is None:
             return None
-        scope = bank.data.get(CONF_STORAGE_KEY) or "unnamed"
-        return self.store_for_scope(scope, self.max_chars())
+        return MemoryStore(
+            self._hass, self._entry, bank.subentry_id, self.max_chars
+        )
 
-    def scope_for_entity(self, entity_id: str) -> str:
-        """Storage folder for a service-selected memory bank entity."""
+    def store_for_entity(self, entity_id: str) -> MemoryStore:
+        """The store behind a service-selected memory bank entity."""
         reg_entry = self._registry_entry(entity_id)
         if (
             reg_entry is None
@@ -177,31 +131,20 @@ class MemoryManager:
         subentry = self._entry.subentries.get(reg_entry.unique_id[len(prefix) :])
         if subentry is None or subentry.subentry_type != SUBENTRY_TYPE_BANK:
             raise ServiceValidationError("Unknown memory bank entity")
-        scope = subentry.data.get(CONF_STORAGE_KEY)
-        if not scope:
-            raise ServiceValidationError("This memory bank has no storage folder")
-        return scope
+        return MemoryStore(
+            self._hass, self._entry, subentry.subentry_id, self.max_chars
+        )
 
     async def handle_clear(self, call: ServiceCall) -> None:
-        await self.async_clear(self.scope_for_entity(call.data["entity"]))
+        await self.store_for_entity(call.data["entity"]).async_clear()
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
-            await self.async_set(
-                self.scope_for_entity(call.data["entity"]), call.data["content"]
+            await self.store_for_entity(call.data["entity"]).async_set(
+                call.data["content"]
             )
         except MemoryStoreError as err:
             raise ServiceValidationError(str(err)) from err
-
-    async def async_clear(self, scope: str) -> None:
-        """Empty one scope's memory file (service handler)."""
-        store = self.store_for_scope(scope, self.max_chars())
-        await store.async_clear()
-
-    async def async_set(self, scope: str, content: str) -> None:
-        """Replace one scope's memory contents (service handler)."""
-        store = self.store_for_scope(scope, self.max_chars())
-        await store.async_set(content)
 
 
 def bank_entity_selector() -> EntitySelector:
@@ -217,6 +160,41 @@ def bank_entity_selector() -> EntitySelector:
     )
 
 
+async def migrate_legacy_files(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """One-time import: folder memory (pre-HA-storage design) into banks.
+
+    Banks created before content-in-subentry carry a ``storage_key``. If a
+    matching folder under ``<config>/memory`` exists, its MEMORY.md is
+    imported into the subentry, the folder is removed, and the
+    ``storage_key`` is dropped from the bank data.
+    """
+    base = Path(hass.config.config_dir) / MEMORY_DIR_NAME
+
+    for subentry in list(entry.subentries.values()):
+        if subentry.subentry_type != SUBENTRY_TYPE_BANK:
+            continue
+        key = subentry.data.get(CONF_STORAGE_KEY)
+        if not key:
+            continue
+        folder = base / key
+
+        def _read_and_remove() -> str:
+            path = folder / MEMORY_FILENAME
+            try:
+                text = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                text = ""
+            if folder.is_dir():
+                shutil.rmtree(folder, ignore_errors=True)
+            return text
+
+        text = await hass.async_add_executor_job(_read_and_remove)
+        data = {k: v for k, v in subentry.data.items() if k != CONF_STORAGE_KEY}
+        if text and not data.get(CONTENT_FIELD):
+            data[CONTENT_FIELD] = text
+        hass.config_entries.async_update_subentry(entry, subentry, data=data)
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the integration (config entries only)."""
     hass.data.setdefault(DOMAIN, {})
@@ -226,22 +204,14 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> bool:
-    """Register the Memory Management API, sensors, and services."""
+    """Import any folder memory, register the API, sensors, and services."""
+    await migrate_legacy_files(hass, entry)
+
     manager = MemoryManager(hass, entry)
     api = MemoryAPI(hass, manager, entry)
     unregister: Callable[[], None] = llm.async_register_api(hass, api)
     entry.async_on_unload(unregister)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
-
-    # Deleting a bank deletes its memory folder (if no other bank shares it).
-    await manager.async_setup_banks()
-
-    async def async_on_entry_update(
-        hass: HomeAssistant, config_entry: ConfigEntry
-    ) -> None:
-        await manager.sync_bank_deletions()
-
-    entry.async_on_unload(entry.add_update_listener(async_on_entry_update))
 
     # Services target memory bank entities directly.
     entity_selector = bank_entity_selector()

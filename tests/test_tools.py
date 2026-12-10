@@ -2,6 +2,7 @@
 
 import pytest
 
+from conftest import FakeEntry, make_bank
 from ha_assist_memory.memory_tools import memory_tools
 from ha_assist_memory.store import MemoryStore
 
@@ -9,8 +10,9 @@ from homeassistant.helpers import llm
 
 
 @pytest.fixture
-def store(tmp_path):
-    return MemoryStore(tmp_path / "memory" / "MEMORY.md", max_chars=100)
+def store(hass_stub):
+    entry = FakeEntry(subentries={"b1": make_bank("b1")})
+    return MemoryStore(hass_stub, entry, "b1", lambda: 100)
 
 
 @pytest.fixture

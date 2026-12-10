@@ -1,14 +1,14 @@
-"""Tests for the character-capped memory store."""
+"""Tests for the character-capped memory store (bank-subentry backed)."""
 
 import pytest
 
-from ha_assist_memory.const import ENTRY_SEPARATOR
+from conftest import make_bank
+from ha_assist_memory.const import (
+    CONTENT_FIELD,
+    ENTRY_SEPARATOR,
+    EVENT_MEMORY_UPDATED,
+)
 from ha_assist_memory.store import MemoryStore, MemoryStoreError
-
-
-@pytest.fixture
-def store(tmp_path):
-    return MemoryStore(tmp_path / "memory" / "MEMORY.md", max_chars=200)
 
 
 async def test_read_empty(store):
@@ -36,7 +36,7 @@ async def test_add_respects_cap(store):
     await store.async_add("x" * 150)
     with pytest.raises(MemoryStoreError, match="Memory is full"):
         await store.async_add("y" * 60)
-    # Failed write left the file untouched
+    # Failed write left the bank untouched
     assert await store.async_read() == "x" * 150
 
 
@@ -92,16 +92,9 @@ async def test_remove_reflow_leaves_no_empty_entries(store):
     assert ENTRY_SEPARATOR + ENTRY_SEPARATOR not in content
 
 
-async def test_atomic_write_survives(tmp_path):
-    store = MemoryStore(tmp_path / "MEMORY.md", max_chars=1000)
-    await store.async_add("durable")
-    # No stray temp files left behind
-    assert [p.name for p in (tmp_path).iterdir()] == ["MEMORY.md"]
-
-
 async def test_set_replaces_contents_and_reflows(store):
     await store.async_add("old")
-    result = await store.async_set(
+    await store.async_set(
         f"new entry one{ENTRY_SEPARATOR}  new entry two  "
     )
     assert await store.async_read() == f"new entry one{ENTRY_SEPARATOR}new entry two"
@@ -122,9 +115,9 @@ async def test_set_splits_plain_lines_into_entries(store):
 
 
 async def test_set_marker_wins_over_line_splitting(store):
-    await store.async_set(f"one § two\nthree")
+    await store.async_set("one § two\nthree")
     # § present: the newline inside the second entry is kept as one entry
-    assert await store.async_read() == f"one § two\nthree".replace(" § ", ENTRY_SEPARATOR)
+    assert await store.async_read() == "one § two\nthree".replace(" § ", ENTRY_SEPARATOR)
 
 
 async def test_set_drops_control_characters(store):
@@ -132,10 +125,21 @@ async def test_set_drops_control_characters(store):
     assert await store.async_read() == f"factwithcontrols{ENTRY_SEPARATOR}next line"
 
 
-async def test_mutation_hooks_fire(store):
-    fired = []
-    store.on_change = lambda: fired.append(1)
+async def test_write_lands_in_subentry_and_fires_event(store, bank, hass_stub):
     await store.async_add("fact")
-    await store.async_set("rewritten")
-    await store.async_clear()
-    assert len(fired) == 3
+    assert bank.data[CONTENT_FIELD] == "fact"
+    assert hass_stub.events == [(EVENT_MEMORY_UPDATED, {"bank": "b1"})]
+
+
+async def test_failed_cap_write_changes_nothing(store, bank, hass_stub):
+    with pytest.raises(MemoryStoreError):
+        await store.async_set("x" * 201)
+    assert CONTENT_FIELD not in bank.data
+    assert hass_stub.events == []
+
+
+async def test_add_to_deleted_bank_raises(hass_stub):
+    entry = type("E", (), {"subentries": {}})()
+    store = MemoryStore(hass_stub, entry, "gone", lambda: 200)
+    with pytest.raises(MemoryStoreError, match="no longer exists"):
+        await store.async_add("into the void")

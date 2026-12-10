@@ -13,6 +13,7 @@ CONF_STORAGE_KEY = "storage_key"
 MEMORY_DIR_NAME = "memory"
 MEMORY_FILENAME = "MEMORY.md"
 ENTRY_SEPARATOR = "\n§\n"
+CONTENT_FIELD = "content"
 
 EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
 SERVICE_CLEAR = "clear"

@@ -8,7 +8,6 @@ agent, the bank, or moving it between integrations never breaks the link.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import voluptuous as vol
@@ -23,13 +22,11 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import slugify
 
 from .const import (
     CONF_AGENT_ENTITY_ID,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
-    CONF_STORAGE_KEY,
     DEFAULT_MAX_CHARS,
     DOMAIN,
     SUBENTRY_TYPE_BANK,
@@ -43,12 +40,6 @@ _BANK_SCHEMA = vol.Schema(
         vol.Required("agent"): EntitySelector(EntitySelectorConfig(domain="conversation")),
     }
 )
-
-
-def storage_key_from(name: str) -> str:
-    """Folder name for a bank: slug of its name at creation, immutable."""
-    cleaned = re.sub(r"[\s_-]+", "_", name.strip().lower())
-    return slugify(cleaned) or "unnamed"
 
 
 class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -102,15 +93,13 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
             data={
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
-                # Chosen once; renaming the bank never moves the file.
-                CONF_STORAGE_KEY: storage_key_from(bank_name),
             },
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Re-bind a bank (storage key and title stay put)."""
+        """Re-bind a bank (title and content stay put)."""
         subentry = self._get_reconfigure_subentry()
         if user_input is None:
             return self.async_show_form(

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "Long-term memory for conversation assistants, in flat files called memory banks. After adding this integration, click \"Add memory bank\" to name a bank and assign it to an assistant. Select \"Memory Management\" in that assistant's OWN LLM API settings to enable its memory: the bank file is injected into its prompt on every turn and memory tools let it update the file. Assignments survive agent renames.",
+        "description": "Long-term memory for conversation assistants, kept in memory banks inside Home Assistant's own configuration. After adding this integration, click \"Add memory bank\" to name a bank and assign it to an assistant. Select \"Memory Management\" in that assistant's OWN LLM API settings to enable its memory: the bank content is injected into its prompt on every turn and memory tools let it update the memory. Assignments survive agent renames.",
         "data": {}
       }
     },
@@ -29,7 +29,7 @@
         },
         "reconfigure": {
           "title": "Edit memory bank",
-          "description": "Reassign this bank to a different assistant. Renaming changes only the label; the memory file stays put.",
+          "description": "Reassign this bank to a different assistant. Renaming changes only the label; the memory stays with the bank.",
           "data": {
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant"
@@ -71,9 +71,9 @@
     "step": {
       "init": {
         "title": "Assist Memory options",
-        "description": "The character cap applies to every agent's memory file.",
+        "description": "The character cap applies to every memory bank.",
         "data": {
-          "max_chars": "Maximum characters per memory file (cap)"
+          "max_chars": "Maximum characters per memory bank (cap)"
         }
       }
     }

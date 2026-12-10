@@ -13,8 +13,8 @@ Add the integration **once**, then add **memory banks**: each bank is a
 subentry created with "Add memory bank" — a name plus an assignment to a
 specific assistant. The integration registers a single API instance,
 **"Memory Management"** — the same shape ha-ai-memory used. At each turn the
-calling agent is matched to its assigned bank and served that bank's file at
-`<config>/memory/<bank>/MEMORY.md`:
+calling agent is matched to its assigned bank and served that bank's
+content:
 
 | Instance id | UI name | What it gives the agent |
 | --- | --- | --- |
@@ -30,21 +30,21 @@ all-or-nothing: selecting **Memory Management** gives the agent its memory
 
 Bank assignment stores the agent's **immutable entity-registry id**, so
 renaming the agent, renaming the bank, or moving the agent to a different
-conversation integration never breaks the link — the bank's storage folder
-is fixed at creation and independent of every label. **Deleting a bank
-deletes its folder** (destructive — nightly backups are the recovery path);
-if two banks happen to share a folder, only the last deletion removes it.
-Agents with the API selected but no bank get tools that explain how to add
-one; providers that don't pass an entity identity get no memory.
+conversation integration never breaks the link. **Deleting a bank deletes
+its memory** — the content lives in the bank itself and goes with it
+(nightly backups are the recovery path). Agents with the API selected but
+no bank get tools that explain how to add one; providers that don't pass an
+entity identity get no memory.
 
-- **Storage**: `<config>/memory/<bank>/MEMORY.md`, named once at bank
-  creation, created on first write. Entries separated by `§`, written
-  atomically (temp file + rename), serialized with a lock.
-- **Cap**: hard character limit per file (default 5000, adjustable in the
+- **Storage**: the memory content is a field of the bank subentry — HA's
+  own config storage is the record, included in core backups. No separate
+  files. Entries are separated by `§`; mutations are serialized with a
+  lock and validated before the subentry is updated.
+- **Cap**: hard character limit per bank (default 5000, adjustable in the
   integration's options). Checked on the final state of every write — an
   overflowing write fails and tells the agent to consolidate in one
   operation. Nothing is ever silently truncated.
-- **Injection**: when the file is non-empty, the agent's prompt gets the
+- **Injection**: when the bank is non-empty, the agent's prompt gets the
   contents under a framing header plus a usage line
   (`[Memory usage: 1240/5000 characters]`) so a crowded memory is visible and
   actionable.
@@ -59,8 +59,7 @@ one; providers that don't pass an entity identity get no memory.
 1. Install (copy `custom_components/ha_assist_memory` into your Home
    Assistant config directory), restart.
 2. Add the **Assist Memory** integration — one entry.
-3. Click **Add memory bank**: name it (its folder is created from this name
-   and never moves) and pick the assistant it belongs to.
+3. Click **Add memory bank**: name it and pick the assistant it belongs to.
 4. In that assistant's configuration, select **Memory Management** in the
    **LLM APIs** field to enable its memory. Leave it unselected to keep the
    agent memoryless.

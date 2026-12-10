@@ -1,16 +1,16 @@
-"""Tests for the Memory Management API (memory banks bound by registry id)."""
+"""Tests for the Memory Management API (banks bound by registry id,
+content stored in the subentry itself)."""
 
 from types import SimpleNamespace
 
 import pytest
 
+from conftest import FakeEntry, make_bank
 from ha_assist_memory import MemoryManager
-from ha_assist_memory.config_flow import storage_key_from
 from ha_assist_memory.const import (
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
-    CONF_STORAGE_KEY,
-    SUBENTRY_TYPE_BANK,
+    CONTENT_FIELD,
 )
 from ha_assist_memory.llm_api import MemoryAPI
 from ha_assist_memory.store import MemoryStoreError
@@ -18,61 +18,20 @@ from ha_assist_memory.store import MemoryStoreError
 from homeassistant.helpers import llm
 
 
-class FakeEntry:
-    entry_id = "entry-1"
-
-    def __init__(self, data, options=None, subentries=None):
-        self.data = data
-        self.options = options or {}
-        self.subentries = subentries or {}
-
-
-def bank(subentry_id, bound_id, storage_key):
-    return SimpleNamespace(
-        subentry_type=SUBENTRY_TYPE_BANK,
-        title=storage_key,
-        data={CONF_BOUND_ID: bound_id, CONF_STORAGE_KEY: storage_key},
-    )
-
-
-@pytest.fixture
-def hass_config(tmp_path):
-    events = []
-
-    def fire(name, payload=None):
-        events.append((name, payload))
-
-    fire.events = events
-
-    async def executor_job(job, *args):
-        return job(*args)
-
-    return SimpleNamespace(
-        config=SimpleNamespace(config_dir=str(tmp_path)),
-        bus=SimpleNamespace(async_fire=fire),
-        async_add_executor_job=executor_job,
-    )
-
-
-@pytest.fixture
-def events(hass_config):
-    return hass_config.bus.async_fire.events
-
-
 @pytest.fixture
 def entry():
     return FakeEntry(
         data={CONF_MAX_CHARS: 5000},
         subentries={
-            "b1": bank("b1", "rid-janet", "janet"),
-            "b2": bank("b2", "rid-sylph", "sylph"),
+            "b1": make_bank("b1", "rid-janet", "janet"),
+            "b2": make_bank("b2", "rid-sylph", "sylph"),
         },
     )
 
 
 @pytest.fixture
-def manager(hass_config, entry):
-    mgr = MemoryManager(hass_config, entry)
+def manager(hass_stub, entry):
+    mgr = MemoryManager(hass_stub, entry)
     # Janet entity id changes freely; her registry id never does. Bank
     # entities resolve the same way services will resolve them.
     registry = {
@@ -91,8 +50,8 @@ def manager(hass_config, entry):
 
 
 @pytest.fixture
-def api(hass_config, manager, entry):
-    return MemoryAPI(hass_config, manager, entry)
+def api(hass_stub, manager, entry):
+    return MemoryAPI(hass_stub, manager, entry)
 
 
 def llm_context(platform="conversation.janet_conversation_agent"):
@@ -110,22 +69,15 @@ def test_api_identity(api):
     assert api.name == "Memory Management"
 
 
-def test_storage_key_from_bank_name():
-    assert storage_key_from("Janet") == "janet"
-    assert storage_key_from("My Bank") == "my_bank"
-    assert storage_key_from("  ") == "unnamed"
-
-
-def test_call_resolves_to_assigned_bank(manager, tmp_path):
+def test_call_resolves_to_assigned_bank(manager):
     store = manager.store_for_call("conversation.janet_conversation_agent")
-    assert store.path == tmp_path / "memory" / "janet" / "MEMORY.md"
-    assert manager.store_for_call("conversation.janet_conversation_agent") is store
+    assert store.bank_id == "b1"
 
 
-def test_agent_rename_never_breaks_the_bank(manager, tmp_path):
-    # Same registry id under a new entity id: same bank, same file.
+def test_agent_rename_never_breaks_the_bank(manager):
+    # Same registry id under a new entity id: same bank, same content.
     store = manager.store_for_call("conversation.janet_renamed_after_ui_edit")
-    assert store.path == tmp_path / "memory" / "janet" / "MEMORY.md"
+    assert store.bank_id == "b1"
 
 
 def test_unbound_agents_have_no_memory(manager):
@@ -193,67 +145,51 @@ async def test_clear_empties_bank(api, manager):
         llm.ToolInput(tool_name="memory_add", tool_args={"content": "durable fact"}),
         llm_context(),
     )
-    await manager.async_clear("janet")
+    await manager.handle_clear(
+        SimpleNamespace(data={"entity": "sensor.janet_memory"})
+    )
     second = await api.async_get_api_instance(llm_context())
     assert second.api_prompt == ""
 
 
-async def test_deleting_a_bank_deletes_its_folder(manager, tmp_path, events):
+async def test_deleting_a_bank_deletes_its_memory(manager):
     await manager.store_for_call("conversation.sylph_agent").async_add("sylph fact")
-    store = manager.store_for_call("conversation.janet_conversation_agent")
-    await store.async_add("fact to forget")
-    await manager.async_setup_banks()
-    assert (tmp_path / "memory" / "janet").is_dir()
-
-    # UI delete removes the subentry; the entry update listener syncs.
+    await manager.store_for_call("conversation.janet_conversation_agent").async_add(
+        "fact to forget"
+    )
+    # UI delete removes the subentry; the content goes with it.
     manager._entry.subentries.pop("b1")
-    await manager.sync_bank_deletions()
-
-    assert not (tmp_path / "memory" / "janet").exists()
-    assert (tmp_path / "memory" / "sylph").exists()
     assert manager.store_for_call("conversation.janet_conversation_agent") is None
-    assert ("ha_assist_memory_updated", {"scope": "janet", "deleted": True}) in events
+    assert manager.store_for_call("conversation.sylph_agent").bank_id == "b2"
 
 
-async def test_shared_folder_survives_other_bank(manager, tmp_path):
-    # Two banks on one folder: deleting one leaves the data for the other.
-    manager._entry.subentries["b3"] = bank("b3", "rid-janet-clone", "janet")
-    store = manager.store_for_call("conversation.janet_conversation_agent")
-    await store.async_add("shared fact")
-    await manager.async_setup_banks()
-    manager._entry.subentries.pop("b1")
-    await manager.sync_bank_deletions()
-    assert (tmp_path / "memory" / "janet").is_dir()
+def test_store_for_entity_resolves_bank(manager):
+    assert manager.store_for_entity("sensor.janet_memory").bank_id == "b1"
+    assert manager.store_for_entity("sensor.sylph_memory").bank_id == "b2"
 
 
-def test_scope_for_entity_resolves_bank(manager):
-    assert manager.scope_for_entity("sensor.janet_memory") == "janet"
-    assert manager.scope_for_entity("sensor.sylph_memory") == "sylph"
-
-
-def test_scope_for_entity_rejects_foreign_entity(manager):
+def test_store_for_entity_rejects_foreign_entity(manager):
     from homeassistant.core import ServiceValidationError
 
     for bad in ("sensor.someone_elses", "conversation.janet_renamed_after_ui_edit"):
         with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
-            manager.scope_for_entity(bad)
+            manager.store_for_entity(bad)
 
 
-async def test_clear_service_targets_bank_entity(manager):
+async def test_clear_service_targets_bank_entity(manager, entry):
     store = manager.store_for_call("conversation.janet_conversation_agent")
     await store.async_add("x")
     await manager.handle_clear(SimpleNamespace(data={"entity": "sensor.janet_memory"}))
-    assert await store.async_read() == ""
+    assert entry.subentries["b1"].data.get(CONTENT_FIELD, "") == ""
 
 
-async def test_set_service_targets_bank_entity(manager):
+async def test_set_service_targets_bank_entity(manager, entry):
     await manager.handle_set(
         SimpleNamespace(
             data={"entity": "sensor.sylph_memory", "content": "one fact\nsecond fact"}
         )
     )
-    store = manager.store_for_call("conversation.sylph_agent")
-    content = await store.async_read()
+    content = entry.subentries["b2"].data[CONTENT_FIELD]
     assert "one fact" in content and "second fact" in content
 
 

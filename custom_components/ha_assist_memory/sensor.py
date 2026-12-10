@@ -9,8 +9,6 @@ renaming a bank renames the device while the entity id stays stable. The
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory
@@ -18,20 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import (
-    CONF_STORAGE_KEY,
-    DOMAIN,
-    EVENT_MEMORY_UPDATED,
-    MEMORY_FILENAME,
-    SUBENTRY_TYPE_BANK,
-)
-
-
-def _read_sync(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return ""
+from .const import DOMAIN, EVENT_MEMORY_UPDATED, SUBENTRY_TYPE_BANK
 
 
 def bank_subentries(entry: ConfigEntry) -> dict:
@@ -54,31 +39,27 @@ async def async_setup_entry(
     # Drop stale entities/devices from the earlier folder-keyed design.
     cleanup_legacy(hass, entry)
 
-    def add_bank(subentry_id: str, title: str, scope: str) -> None:
+    def add_bank(subentry_id: str, title: str) -> None:
         if subentry_id in entities:
             return
         entity = MemoryBankEntity(
-            hass, manager, entry.entry_id, subentry_id, title, scope
+            hass, manager, entry.entry_id, subentry_id, title
         )
         entities[subentry_id] = entity
         async_add_entities([entity])
 
     for subentry_id, subentry in bank_subentries(entry).items():
-        add_bank(
-            subentry_id,
-            subentry.title,
-            subentry.data.get(CONF_STORAGE_KEY) or "unnamed",
-        )
+        add_bank(subentry_id, subentry.title)
 
     async def on_entry_update(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
         """Banks added/renamed/removed in the UI: reconcile entities."""
         current = bank_subentries(config_entry)
         for subentry_id, subentry in current.items():
-            scope = subentry.data.get(CONF_STORAGE_KEY) or "unnamed"
             if subentry_id in entities:
-                entities[subentry_id].async_update_bank(subentry.title, scope)
+                entities[subentry_id].async_update_bank(subentry.title)
+                hass.async_create_task(entities[subentry_id].async_refresh_now())
             else:
-                add_bank(subentry_id, subentry.title, scope)
+                add_bank(subentry_id, subentry.title)
         for subentry_id in list(entities):
             if subentry_id not in current:
                 remove_bank(subentry_id)
@@ -100,12 +81,12 @@ async def async_setup_entry(
 
     @callback
     def on_memory_updated(event) -> None:
-        scope = event.data.get("scope")
-        if not scope:
+        bank_id = event.data.get("bank")
+        if not bank_id:
             return
-        for entity in entities.values():
-            if entity.scope == scope:
-                hass.async_create_task(entity.async_refresh_now())
+        entity = entities.get(bank_id)
+        if entity is not None:
+            hass.async_create_task(entity.async_refresh_now())
 
     entry.async_on_unload(hass.bus.async_listen(EVENT_MEMORY_UPDATED, on_memory_updated))
 
@@ -149,13 +130,11 @@ class MemoryBankEntity(SensorEntity):
         entry_id: str,
         subentry_id: str,
         title: str,
-        scope: str,
     ) -> None:
         self._hass = hass
         self._manager = manager
         self._subentry_id = subentry_id
         self._title = title
-        self.scope = scope
         self._attr_unique_id = f"{entry_id}-{subentry_id}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, subentry_id)},
@@ -163,8 +142,8 @@ class MemoryBankEntity(SensorEntity):
             "manufacturer": "Assist Memory",
         }
 
-    def async_update_bank(self, title: str, scope: str) -> None:
-        """Bank renamed or re-foldered: rename the device, keep the entity."""
+    def async_update_bank(self, title: str) -> None:
+        """Bank renamed: rename the device, keep the entity."""
         if title != self._title:
             self._title = title
             dev_reg = dr.async_get(self._hass)
@@ -173,17 +152,14 @@ class MemoryBankEntity(SensorEntity):
             )
             if device is not None:
                 dev_reg.async_update_device(device.id, name=title)
-        self.scope = scope
 
     async def async_update(self) -> None:
-        path = self._manager.base_dir / self.scope / MEMORY_FILENAME
-        content = await self._hass.async_add_executor_job(_read_sync, path)
+        content = self._manager.content_of(self._subentry_id)
         cap = self._manager.max_chars()
         used = len(content)
         self._attr_native_value = min(100, round(used * 100 / cap)) if cap else 0
         self._attr_extra_state_attributes = {
             "bank": self._subentry_id,
-            "scope": self.scope,
             "used_chars": used,
             "max_chars": cap,
             "entries": len(content.split("§")) if content else 0,
