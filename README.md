@@ -4,14 +4,17 @@ Per-agent long-term memory for Home Assistant assistants — modeled on the
 Hermes Agent memory system: a short list of facts, always injected into the
 system prompt, mutated through small tools, under a hard character cap.
 
-No database, no embeddings, no retrieval. Memory that matters is small enough
-to carry at all times; memory too large to carry is not worth carrying.
+No database, no embeddings. Memory that matters is small enough to carry at
+all times — that is an **operational** bank, injected on every turn. Memory
+worth having but not worth carrying is a **knowledge** bank: it stays out of
+the prompt and is found on demand by keyword matching, which is explainable
+("these entries contained these words") where an embedding score is not.
 
 ## How it works
 
 Add the integration **once**, then add **memory banks**: each bank is a
 subentry created with "Add memory bank" — a name, an assignment to a specific
-assistant, and its own character cap. The integration registers a single API
+assistant, a type, and its own character cap. The integration registers a single API
 instance, **"Memory Management"** — the same shape ha-ai-memory used. At each
 turn the calling agent is matched to every bank assigned to it and served all
 of them in one prompt:
@@ -53,17 +56,39 @@ which subject a fact belongs to is a silent mistake.
   every write — an overflowing write fails and tells the agent to consolidate
   in one operation. Nothing is ever silently truncated. The cap budgets the
   memory text itself, not the `- [id]` markup we render around it.
-- **Injection**: an agent with banks always gets a framing header that
-  explains the sections and the ids. Each bank appears under its own name
-  with a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is
-  visible and actionable; an empty bank is introduced as empty, so the tools
-  never arrive without context. An agent with no bank gets no prompt at all.
+- **Injection** (operational banks only): an agent with injected banks gets a
+  framing header that explains the sections and the ids. Each bank appears
+  under its own name with a usage line (`[Usage: 1240/5000 characters]`) so a
+  crowded memory is visible and actionable; an empty bank is introduced as
+  empty, so the tools never arrive without context. An agent with no bank gets
+  no prompt at all.
+- **Knowledge banks** are never injected. Each one is *named* in the prompt
+  with its entry count and pointed at `memory_search`, because an agent that
+  does not know a bank exists will not look in it. An empty knowledge bank is
+  not named: there is nothing to find, and a line inviting a search that
+  cannot succeed is noise.
+
+  Type is a view, not a rewrite. Changing it in the bank's dialog moves
+  entries out of the prompt or into it; the entries, their ids, the cap, the
+  tools and the services behave identically either way — including search,
+  which reads every bank whatever its type.
 - **Tools** (available whenever memory is selected):
   - `memory_add(content, bank)` — append a durable fact to a named bank.
   - `memory_update(entry_id, text)` — rewrite one entry by its id.
   - `memory_remove(entry_id)` — delete one entry by its id.
+  - `memory_search(query, bank?)` — keyword search, returning matching entries
+    with their ids and the bank each came from. This is how a knowledge bank
+    is read.
   Entries are addressed by id, not by matching their text, so an edit can't
-  quietly hit the wrong fact. All report current usage after each mutation.
+  quietly hit the wrong fact. The writes report current usage after each
+  mutation.
+
+  Matching is deliberately simple and deterministic: the query is split into
+  words (case-insensitive, shorter than two characters dropped), an entry
+  matches if it contains any of them, and it ranks by how many it contains.
+  Ties keep storage order, so the same query gives the same answer. Results
+  are capped at a few entries — a search that returns the whole bank is the
+  injection that was just turned off.
 
 ## Setup
 
@@ -72,8 +97,8 @@ which subject a fact belongs to is a silent mistake.
    agent identity comes from `llm_context.agent_id`, and banks are config
    subentries.
 2. Add the **Assist Memory** integration — one entry.
-3. Click **Add memory bank**: name it, pick the assistant it belongs to, and
-   set its character cap.
+3. Click **Add memory bank**: name it, pick the assistant it belongs to,
+   choose its type (operational is the default), and set its character cap.
 4. In that assistant's configuration, select **Memory Management** in the
    **LLM APIs** field to enable its memory. Leave it unselected to keep the
    agent memoryless.
@@ -84,18 +109,20 @@ which subject a fact belongs to is a silent mistake.
 
 - **Bank entities**: every memory bank gets its own device and sensor entity
   at creation, grouped under the bank in the UI. The state is the percentage
-  of that bank's character cap in use; `used_chars`, `max_chars`, `entries`,
-  and the rendered `content` ride as attributes. Entities refresh on every
+  of that bank's character cap in use; `used_chars`, `max_chars`, `bank_type`,
+  `entries`, and the rendered `content` ride as attributes. Entities refresh on every
   mutation and disappear with the bank. State changes fire ordinary
   `state_changed` events, so automations can react to memory edits.
 - **Editing**: the bank's settings dialog (gear → Edit) changes the bank — its
-  name, its assigned assistant, its cap — and not its contents. Contents are
+  name, its assigned assistant, its type, its cap — and not its contents. Contents are
   edited through the services below or the agent's tools; bank names must be
   unique within the integration because they are the argument `memory_add` takes.
 - **Services** mirror the agent's tools, so a person and an assistant address
   the same entries the same way:
   - `list(memory_bank_id)` — the bank's entries with their ids, text and
     timestamps, plus usage against the cap. This is how you read an id.
+  - `search(query, memory_bank_id?)` — the same keyword search the agent has,
+    across every bank or one named bank, returning ids and their banks.
   - `add(memory_bank_id, content)` — append one fact, returning the id it was
     given: the same id the assistant cites.
   - `update(memory_bank_id, memory_id, text)` — rewrite one entry; its id and

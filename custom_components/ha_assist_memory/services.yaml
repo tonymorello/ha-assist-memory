@@ -16,6 +16,29 @@ list:
         The bank to read.
       required: true
 
+search:
+  name: Search memory
+  description: >-
+    Finds memory entries whose text contains the words of the query, best
+    match first, and returns their ids so they can be edited or deleted. Words
+    are matched case-insensitively; an entry matching more words ranks higher.
+    Leave the bank empty to search every bank. Knowledge banks are never shown
+    in a prompt, so this is how they are read — but search covers every type,
+    because a bank's type decides what is injected, not what exists.
+  fields:
+    query:
+      name: Words to search for
+      description: >-
+        One or more words. Fewer and plainer words find more.
+      required: true
+      selector:
+        text:
+    memory_bank_id:
+      name: Memory bank
+      description: >-
+        Optional. Search only this bank; leave it empty to search all of them.
+      required: false
+
 add:
   name: Add memory entry
   description: >-

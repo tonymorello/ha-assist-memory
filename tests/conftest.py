@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"))
 
 from ha_assist_memory.const import (  # noqa: E402
+    CONF_BANK_TYPE,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
     SUBENTRY_TYPE_BANK,
@@ -30,13 +31,20 @@ class FakeEntry:
         self.update_listeners = []
 
 
-def make_bank(subentry_id, bound_id="rid-1", title="bank", data=None, cap=None):
-    """A bank subentry; ``cap`` is its own limit, as it is in real storage."""
+def make_bank(subentry_id, bound_id="rid-1", title="bank", data=None, cap=None, bank_type=None):
+    """A bank subentry; ``cap`` is its own limit, as it is in real storage.
+
+    ``bank_type`` is only set when a test asks for it: a bank with no type key
+    is what real storage holds for banks created before types existed, and it
+    has to read as operational.
+    """
     if data is None:
         data = {CONF_BOUND_ID: bound_id}
     data = dict(data)
     if cap is not None:
         data.setdefault(CONF_MAX_CHARS, cap)
+    if bank_type is not None:
+        data.setdefault(CONF_BANK_TYPE, bank_type)
     return SimpleNamespace(
         subentry_id=subentry_id,
         subentry_type=SUBENTRY_TYPE_BANK,

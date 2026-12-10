@@ -24,12 +24,28 @@ LEGACY_CONTENT_FIELD = "content"
 # Accepted when a human supplies several entries as text (the set service).
 ENTRY_SEPARATOR = "§"
 
+# What a bank is. Operational is injected into every prompt, as it has always
+# been; knowledge is kept out of the prompt and found on demand by keyword
+# search. Type changes what is injected and nothing else — the entries, their
+# ids, the cap and the edit paths are identical either way, so a bank can be
+# re-typed without its contents changing meaning.
+CONF_BANK_TYPE = "bank_type"
+BANK_TYPE_OPERATIONAL = "operational"
+BANK_TYPE_KNOWLEDGE = "knowledge"
+DEFAULT_BANK_TYPE = BANK_TYPE_OPERATIONAL
+
+# A search answer is deliberately short: returning the whole bank would be the
+# injection we just turned off. Tokens below this length are noise.
+SEARCH_RESULT_LIMIT = 5
+SEARCH_TOKEN_MIN = 2
+
 EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
 
 # The human-facing surface mirrors the agent's tools: read the bank, then add,
 # edit or delete one entry. Every write names the bank, and names the entry by
 # the same id the agent cites.
 SERVICE_LIST = "list"
+SERVICE_SEARCH = "search"
 SERVICE_ADD = "add"
 SERVICE_UPDATE = "update"
 SERVICE_REMOVE = "remove"
@@ -39,3 +55,4 @@ CONF_BANK_ID = "memory_bank_id"
 CONF_ENTRY_ID = "memory_id"
 CONF_CONTENT = "content"
 CONF_TEXT = "text"
+CONF_QUERY = "query"

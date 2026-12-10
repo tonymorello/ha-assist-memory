@@ -1,4 +1,4 @@
-"""Tests for the memory-bank config flow: per-bank settings, name uniqueness."""
+"""Tests for the memory-bank config flow: per-bank settings, type, name uniqueness."""
 
 import json
 
@@ -10,7 +10,10 @@ from types import SimpleNamespace
 from conftest import FakeEntry, make_bank
 from ha_assist_memory import config_flow
 from ha_assist_memory.const import (
+    BANK_TYPE_KNOWLEDGE,
+    BANK_TYPE_OPERATIONAL,
     CONF_AGENT_ENTITY_ID,
+    CONF_BANK_TYPE,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
     DEFAULT_MAX_CHARS,
@@ -40,6 +43,15 @@ def test_bank_schema_uses_real_selector_objects():
     values = list(config_flow._BANK_SCHEMA.schema.values())
     assert any(isinstance(v, EntitySelector) for v in values)
     assert CONF_MAX_CHARS in config_flow._BANK_SCHEMA.schema
+    # The type is a choice with labels, not a bare two-value dropdown: a form
+    # that says "knowledge" without saying what it does cannot be answered.
+    type_field = config_flow._BANK_SCHEMA.schema[CONF_BANK_TYPE]
+    options = type_field.config["options"]
+    assert [o["value"] for o in options] == [
+        BANK_TYPE_OPERATIONAL,
+        BANK_TYPE_KNOWLEDGE,
+    ]
+    assert all(o["label"] for o in options)
 
 
 def test_the_entry_itself_has_no_options_flow():
@@ -116,13 +128,19 @@ async def test_add_creates_a_bank_with_its_own_cap():
     flow = _flow(entry, source=SOURCE_USER, writes=[])
     with stubbed_agent_registry():
         result = await flow.async_step_user(
-            {"bank_name": "Janet", "agent": "conversation.x", CONF_MAX_CHARS: 2000}
+            {
+                "bank_name": "Janet",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
+                CONF_MAX_CHARS: 2000,
+            }
         )
     assert result["type"] == "create_entry"
     assert result["title"] == "Janet"
     assert result["data"] == {
         CONF_BOUND_ID: "rid-x",
         CONF_AGENT_ENTITY_ID: "conversation.x",
+        CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
         CONF_MAX_CHARS: 2000,
     }
 
@@ -142,6 +160,8 @@ async def test_add_form_defaults_to_the_default_cap():
     flow = _flow(entry, source=SOURCE_USER, writes=[])
     shown = await flow.async_step_user(None)
     assert field_default(shown["data_schema"], CONF_MAX_CHARS) == DEFAULT_MAX_CHARS
+    # Injected by default: the behavior every bank had before types existed.
+    assert field_default(shown["data_schema"], CONF_BANK_TYPE) == BANK_TYPE_OPERATIONAL
 
 
 async def test_add_rejects_a_duplicate_bank_name_without_creating():
@@ -150,7 +170,12 @@ async def test_add_rejects_a_duplicate_bank_name_without_creating():
     flow = _flow(entry, source=SOURCE_USER, writes=writes)
     with stubbed_agent_registry():
         result = await flow.async_step_user(
-            {"bank_name": "janet", "agent": "conversation.x", CONF_MAX_CHARS: 1000}
+            {
+                "bank_name": "janet",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
+                CONF_MAX_CHARS: 1000,
+            }
         )
     assert result["errors"] == {"base": "bank_name_taken"}
     assert writes == []
@@ -161,9 +186,27 @@ async def test_add_rejects_an_unknown_agent():
     flow = _flow(entry, source=SOURCE_USER, writes=[])
     with stubbed_agent_registry():
         result = await flow.async_step_user(
-            {"bank_name": "New", "agent": "conversation.gone", CONF_MAX_CHARS: 1000}
+            {
+                "bank_name": "New",
+                "agent": "conversation.gone",
+                CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
+                CONF_MAX_CHARS: 1000,
+            }
         )
     assert result["errors"] == {"base": "unknown_agent"}
+
+
+def suggested_value(schema, name):
+    """A field's prefilled value. HA does not change a schema's default when
+    it suggests a value; probatio markers carry the suggestion inside their
+    ``description`` mapping rather than as an attribute."""
+    for key in schema.schema:
+        if getattr(key, "schema", None) == name:
+            description = getattr(key, "description", None) or {}
+            if "suggested_value" not in description:
+                raise AssertionError(f"{name} has no prefill")
+            return description["suggested_value"]
+    raise AssertionError(f"{name} is not in the form")
 
 
 async def test_reconfigure_prefills_the_bank_and_its_cap():
@@ -172,6 +215,18 @@ async def test_reconfigure_prefills_the_bank_and_its_cap():
     flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=[])
     shown = await flow.async_step_reconfigure(None)
     assert shown["step_id"] == "reconfigure"
+    assert suggested_value(shown["data_schema"], CONF_MAX_CHARS) == 777
+    assert suggested_value(shown["data_schema"], "bank_name") == "Janet"
+    # A bank created before types existed shows as operational, not blank.
+    assert suggested_value(shown["data_schema"], CONF_BANK_TYPE) == BANK_TYPE_OPERATIONAL
+
+
+async def test_reconfigure_prefills_the_type_a_knowledge_bank_has():
+    bank = make_bank("b1", "rid-old", "Household", cap=777, bank_type=BANK_TYPE_KNOWLEDGE)
+    entry = FakeEntry(subentries={"b1": bank})
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=[])
+    shown = await flow.async_step_reconfigure(None)
+    assert suggested_value(shown["data_schema"], CONF_BANK_TYPE) == BANK_TYPE_KNOWLEDGE
 
 
 async def test_reconfigure_renames_reassigns_and_recaps():
@@ -181,7 +236,12 @@ async def test_reconfigure_renames_reassigns_and_recaps():
     flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=writes)
     with stubbed_agent_registry():
         result = await flow.async_step_reconfigure(
-            {"bank_name": "Janet private", "agent": "conversation.x", CONF_MAX_CHARS: 1500}
+            {
+                "bank_name": "Janet private",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
+                CONF_MAX_CHARS: 1500,
+            }
         )
     assert result["type"] == "abort"
     # HA merges data_updates into the subentry data before writing, so this is
@@ -190,6 +250,7 @@ async def test_reconfigure_renames_reassigns_and_recaps():
     assert writes[-1]["data"] == {
         CONF_BOUND_ID: "rid-x",
         CONF_AGENT_ENTITY_ID: "conversation.x",
+        CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
         CONF_MAX_CHARS: 1500,
     }
 
@@ -201,7 +262,12 @@ async def test_reconfigure_allows_keeping_its_own_name():
     flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=writes)
     with stubbed_agent_registry():
         result = await flow.async_step_reconfigure(
-            {"bank_name": "Janet", "agent": "conversation.x", CONF_MAX_CHARS: 900}
+            {
+                "bank_name": "Janet",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
+                CONF_MAX_CHARS: 900,
+            }
         )
     assert result["type"] == "abort"
 
@@ -217,7 +283,12 @@ async def test_reconfigure_rejects_a_name_another_bank_has():
     flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=entry.subentries["b1"], writes=writes)
     with stubbed_agent_registry():
         result = await flow.async_step_reconfigure(
-            {"bank_name": "household", "agent": "conversation.x", CONF_MAX_CHARS: 900}
+            {
+                "bank_name": "household",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
+                CONF_MAX_CHARS: 900,
+            }
         )
     assert result["errors"] == {"base": "bank_name_taken"}
     assert writes == []

@@ -1,14 +1,19 @@
-"""Memory write tools exposed to the conversation agent (opt-in).
+"""Memory tools exposed to the conversation agent (opt-in).
 
-The agent may hold several banks, presented as one merged memory section whose
-entries carry stable ids. So the write operations are addressable rather than
-text-matching:
+The agent may hold several banks. Operational ones are injected as one merged
+memory section whose entries carry stable ids; knowledge banks are not
+injected, and ``memory_search`` is how they are read. So the write operations
+are addressable rather than text-matching:
 
 - ``memory_add(content, bank)`` — the destination is always explicit: two
   banks of the same agent are different subjects, and guessing one would be a
   silent mistake.
 - ``memory_update(entry_id, text)`` / ``memory_remove(entry_id)`` — the id
   identifies the bank too, because ids are unique across the config entry.
+- ``memory_search(query, bank=None)`` — keyword matching over every bank the
+  agent can reach. Search sees everything on purpose: a bank's type decides
+  what is injected, not what exists, so re-typing a bank cannot make an entry
+  unfindable.
 
 Usage guidance lives in the injected prompt (llm_api); these descriptions
 state only what the operation does.
@@ -22,7 +27,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
 from .const import DOMAIN, ENTRY_ID
-from .store import NO_BANK_MESSAGE, MemoryStore, MemoryStoreError
+from .store import (
+    NO_BANK_MESSAGE,
+    MemoryStore,
+    MemoryStoreError,
+    search_stores,
+)
 
 
 class _MemoryTool(llm.Tool):
@@ -126,9 +136,9 @@ class MemoryUpdateTool(_MemoryTool):
 
     name = "memory_update"
     description = (
-        "Rewrite a memory entry, identified by the id shown in the memory "
-        "section of your system prompt. Pass the complete new text of that "
-        "entry, not a fragment."
+        "Rewrite a memory entry, identified by its id — from the memory "
+        "section of your system prompt or from memory_search results. Pass the "
+        "complete new text of that entry, not a fragment."
     )
     parameters = vol.Schema(
         {
@@ -165,8 +175,8 @@ class MemoryRemoveTool(_MemoryTool):
 
     name = "memory_remove"
     description = (
-        "Delete a memory entry, identified by the id shown in the memory "
-        "section of your system prompt."
+        "Delete a memory entry, identified by its id — from the memory section "
+        "of your system prompt or from memory_search results."
     )
     parameters = vol.Schema(
         {
@@ -195,10 +205,70 @@ class MemoryRemoveTool(_MemoryTool):
         return llm.ToolResult(data={"result": "removed", "usage": self._usage(store)})
 
 
+class MemorySearchTool(_MemoryTool):
+    """Find memory entries by keyword, in banks that are not in the prompt."""
+
+    name = "memory_search"
+    description = (
+        "Search your memory banks by keyword and return the matching entries "
+        "with their ids. Knowledge banks are not shown in your prompt, so this "
+        "is how you read them; search every bank by leaving bank empty. Results "
+        "are ranked by how many of your words they contain and capped at a few "
+        "entries — refine the query rather than asking for more."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Required("query"): vol.All(str, vol.Length(min=1)),
+            vol.Optional("bank"): vol.All(str, vol.Length(min=1)),
+        }
+    )
+    annotations = llm.ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+
+    async def async_call(
+        self,
+        hass: HomeAssistant,
+        tool_input: llm.ToolInput,
+        llm_context: llm.LLMContext,
+    ) -> llm.ToolResult:
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        stores = self._stores
+        if "bank" in tool_input.tool_args:
+            target = self._resolve_bank(tool_input.tool_args["bank"])
+            if isinstance(target, llm.ToolResult):
+                return target
+            stores = [target]
+
+        found = search_stores(stores, tool_input.tool_args["query"])
+        if not found:
+            return llm.ToolResult(
+                data={
+                    "result": "searched",
+                    "count": 0,
+                    "entries": [],
+                    "message": (
+                        f"No memory entry matched "
+                        f"'{tool_input.tool_args['query']}'. Try fewer or "
+                        "different words."
+                    ),
+                }
+            )
+        return llm.ToolResult(
+            data={
+                "result": "searched",
+                "count": len(found),
+                "entries": found,
+            }
+        )
+
+
 def memory_tools(stores: list[MemoryStore]) -> list[llm.Tool]:
-    """The write tools for the banks bound to one agent (empty list if none)."""
+    """The tools for the banks bound to one agent (empty list if none)."""
     return [
         MemoryAddTool(stores),
         MemoryUpdateTool(stores),
         MemoryRemoveTool(stores),
+        MemorySearchTool(stores),
     ]

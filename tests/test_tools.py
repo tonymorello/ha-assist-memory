@@ -200,3 +200,89 @@ async def test_no_bank_at_all_explains_itself(hass_stub, tool_input, llm_context
         )
         assert result.error is True
         assert "No memory bank is assigned" in result.data["message"]
+
+
+# --- memory_search ---------------------------------------------------------
+
+async def test_search_returns_ids_the_write_tools_accept(
+    tools, tool_input, llm_context, stores
+):
+    await stores[0].async_add("The garage door code is 4 8 2 1")
+    await stores[1].async_add("The gate code changes monthly")
+
+    result = await tool(tools, "memory_search").async_call(
+        None, tool_input("memory_search", {"query": "garage door"}), llm_context
+    )
+    assert result.error is False
+    assert result.data["count"] == 1
+    hit = result.data["entries"][0]
+    assert hit["bank"] == "janet"
+    assert hit["text"] == "The garage door code is 4 8 2 1"
+
+    # The id it hands back is the id the other tools take.
+    removed = await tool(tools, "memory_remove").async_call(
+        None, tool_input("memory_remove", {"entry_id": hit["id"]}), llm_context
+    )
+    assert removed.error is False
+    assert stores[0].entries() == []
+
+
+async def test_search_can_be_scoped_to_one_bank(tools, tool_input, llm_context, stores):
+    await stores[0].async_add("garage door code in janet")
+    await stores[1].async_add("garage door code in household")
+
+    result = await tool(tools, "memory_search").async_call(
+        None,
+        tool_input("memory_search", {"query": "garage door", "bank": "household"}),
+        llm_context,
+    )
+    assert [e["bank"] for e in result.data["entries"]] == ["household"]
+
+
+async def test_search_with_no_match_is_an_answer_not_an_error(
+    tools, tool_input, llm_context, stores
+):
+    await stores[0].async_add("The wake word is Janet")
+    result = await tool(tools, "memory_search").async_call(
+        None, tool_input("memory_search", {"query": "subwoofer"}), llm_context
+    )
+    assert result.error is False
+    assert result.data["count"] == 0
+    assert "No memory entry matched" in result.data["message"]
+
+
+async def test_search_names_the_banks_when_the_bank_argument_is_wrong(
+    tools, tool_input, llm_context
+):
+    result = await tool(tools, "memory_search").async_call(
+        None, tool_input("memory_search", {"query": "anything", "bank": "nobody"}), llm_context
+    )
+    assert result.error is True
+    assert "No memory bank named" in result.data["message"]
+    assert "'janet'" in result.data["message"] and "'household'" in result.data["message"]
+
+
+def test_search_is_marked_read_only(tools):
+    search = tool(tools, "memory_search")
+    assert search.annotations.read_only is True
+    assert search.annotations.destructive is False
+    assert search.annotations.idempotent is True
+
+
+async def test_a_knowledge_bank_is_written_to_and_searched_like_any_other(
+    tools, tool_input, llm_context, stores, entry
+):
+    """Type is not a write restriction: knowledge banks accept facts, and the
+    only difference is that they are read through search."""
+    entry.subentries["b2"].data["bank_type"] = "knowledge"
+    written = await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "the mill's tonnage report is weekly", "bank": "household"}),
+        llm_context,
+    )
+    assert written.error is False
+
+    found = await tool(tools, "memory_search").async_call(
+        None, tool_input("memory_search", {"query": "tonnage weekly"}), llm_context
+    )
+    assert [e["id"] for e in found.data["entries"]] == [written.data["id"]]

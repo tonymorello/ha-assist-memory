@@ -287,3 +287,101 @@ async def test_deleting_a_bank_deletes_its_memory(manager, entry):
 
 def api_of(manager):
     return MemoryAPI(None, manager)
+
+
+# --- bank types: what is injected, and what is only searchable -------------
+
+from ha_assist_memory.const import BANK_TYPE_KNOWLEDGE, BANK_TYPE_OPERATIONAL
+
+
+def typed(entry, subentry_id, value):
+    """Re-type a bank the way a settings change would."""
+    entry.subentries[subentry_id].data["bank_type"] = value
+
+
+@NO_AGENT_ID
+async def test_knowledge_entries_stay_out_of_the_prompt_but_are_named(api, manager, entry):
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    await manager.stores_for_call("conversation.janet_conversation_agent")[1].async_add(
+        "The paper mill shift schedule rotates on Fridays"
+    )
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+
+    assert "The paper mill shift schedule rotates on Fridays" not in instance.api_prompt
+    # Naming the bank is the point: an agent that does not know it exists
+    # will not search it.
+    assert '- "household": 1 entries' in instance.api_prompt
+    assert "memory_search" in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_operational_banks_are_still_injected(api, manager, entry):
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    await manager.stores_for_call("conversation.janet_conversation_agent")[0].async_add(
+        "janet keeps this in every turn"
+    )
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "janet keeps this in every turn" in instance.api_prompt
+    assert "## Bank: janet" in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_retyping_a_bank_moves_its_entries_out_of_the_prompt(api, manager, entry):
+    """Type is a view, not a rewrite: the same entry, no longer shown."""
+    store = manager.stores_for_call("conversation.janet_conversation_agent")[0]
+    written = await store.async_add("A fact that was operational")
+
+    first = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "A fact that was operational" in first.api_prompt
+
+    typed(entry, "b1", BANK_TYPE_KNOWLEDGE)
+    second = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "A fact that was operational" not in second.api_prompt
+    assert '- "janet": 1 entries' in second.api_prompt
+    assert store.entries()[0]["id"] == written["id"]
+
+
+@NO_AGENT_ID
+async def test_an_empty_knowledge_bank_is_not_announced(api, manager, entry):
+    """Nothing to find, so no line inviting a search that cannot succeed."""
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert '- "household"' not in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_a_knowledge_only_agent_is_told_what_to_search(api, manager, entry):
+    typed(entry, "b1", BANK_TYPE_KNOWLEDGE)
+    await manager.stores_for_call("conversation.janet_conversation_agent")[0].async_add(
+        "Only kept for lookup"
+    )
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "Only kept for lookup" not in instance.api_prompt
+    assert "# Long-term memory" not in instance.api_prompt
+    assert '- "janet": 1 entries' in instance.api_prompt
+    # The tools still work: knowledge is editable by id, as anything else is.
+    assert "memory_search" in {t.name for t in instance.tools}
+
+
+@NO_AGENT_ID
+async def test_all_banks_empty_still_explains_the_tools(api, manager, entry):
+    typed(entry, "b1", BANK_TYPE_KNOWLEDGE)
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "janet" in instance.api_prompt and "household" in instance.api_prompt
+    assert "memory_add" in instance.api_prompt
+

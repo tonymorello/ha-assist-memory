@@ -16,19 +16,31 @@ re-bound to another agent.
 The character cap belongs to the bank and is checked on the final rendered
 state of every write: an overflowing write fails and tells the caller to
 consolidate. Nothing is ever silently truncated.
+
+A bank is either operational (injected into every prompt) or knowledge (not
+injected, searched on demand). That distinction lives in the prompt assembly
+(llm_api), not here: the store answers the same for both, so re-typing a bank
+changes what is shown and never what is stored or how it is edited.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BANK_TYPE_KNOWLEDGE,
+    BANK_TYPE_OPERATIONAL,
+    CONF_BANK_TYPE,
     CONF_MAX_CHARS,
     CONF_MEMORIES,
+    DEFAULT_BANK_TYPE,
     DEFAULT_MAX_CHARS,
+    SEARCH_RESULT_LIMIT,
+    SEARCH_TOKEN_MIN,
     ENTRY_CREATED,
     ENTRY_ID,
     ENTRY_SEPARATOR,
@@ -47,6 +59,16 @@ NO_BANK_MESSAGE = (
     "No memory bank is assigned to this agent. A human can add one under "
     "Settings > Devices & Services > Assist Memory > Add memory bank."
 )
+
+
+def bank_type(subentry) -> str:
+    """What a bank is: injected, or searchable on demand.
+
+    A bank written before types existed is operational — that is what it has
+    been doing — so there is nothing to migrate.
+    """
+    value = subentry.data.get(CONF_BANK_TYPE)
+    return value if value in (BANK_TYPE_OPERATIONAL, BANK_TYPE_KNOWLEDGE) else DEFAULT_BANK_TYPE
 
 
 def bank_max_chars(subentry) -> int:
@@ -87,6 +109,53 @@ def budget(entries: list[dict]) -> str:
     user's stated limit would make a bank hold less than it says it does.
     """
     return "\n".join(entry.get(ENTRY_TEXT, "") for entry in entries)
+
+
+def search_tokens(query: str) -> list[str]:
+    """The distinct words of a query, in the order they were written.
+
+    Keyword matching, deliberately: no embeddings, so a search is explainable
+    and the same query always finds the same entries. Words shorter than the
+    minimum are noise next to the text they would match inside.
+    """
+    tokens: list[str] = []
+    for token in re.findall(r"[a-z0-9]+", query.lower()):
+        if len(token) >= SEARCH_TOKEN_MIN and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def search_stores(stores, query: str, limit: int = SEARCH_RESULT_LIMIT) -> list[dict]:
+    """Entries across ``stores``, ranked by how many query words they contain.
+
+    Any word counts as a hit — a person searching for two things usually wants
+    entries about either — and the count decides the order. Equal scores keep
+    storage order, so an answer is stable rather than arbitrary. Results carry
+    their bank, because a search spans the banks a caller can reach, and the
+    id, because the point of finding an entry is to be able to name it again.
+    """
+    tokens = search_tokens(query)
+    if not tokens:
+        return []
+
+    scored = []
+    for store in stores:
+        for index, memory in enumerate(store.entries()):
+            body = str(memory.get(ENTRY_TEXT, "")).lower()
+            hits = sum(1 for token in tokens if token in body)
+            if hits:
+                scored.append((-hits, index, store.title, memory))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [
+        {
+            "bank": title,
+            "id": memory.get(ENTRY_ID),
+            "text": memory.get(ENTRY_TEXT, ""),
+            "matches": -score,
+        }
+        for score, _index, title, memory in scored[:limit]
+    ]
 
 
 def texts_from_input(text: str) -> list[str]:
@@ -213,6 +282,11 @@ class MemoryStore:
     def max_chars(self) -> int:
         return bank_max_chars(self._subentry)
 
+    @property
+    def bank_type(self) -> str:
+        """Operational or knowledge; see ``bank_type`` for what that means."""
+        return bank_type(self._subentry)
+
     def entries(self) -> list[dict]:
         """Copies of the memory list, so callers cannot mutate storage."""
         return [dict(memory) for memory in self._subentry.data.get(CONF_MEMORIES, [])]
@@ -232,6 +306,10 @@ class MemoryStore:
             if memory.get(ENTRY_ID) == wanted:
                 return memory
         return None
+
+    def search(self, query: str, limit: int = SEARCH_RESULT_LIMIT) -> list[dict]:
+        """Entries in this bank matching the query words, best first."""
+        return search_stores([self], query, limit)
 
     def _write(self, memories: list[dict]) -> None:
         subentry = self._subentry

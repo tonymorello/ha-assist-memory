@@ -21,19 +21,21 @@
       "step": {
         "user": {
           "title": "Add memory bank",
-          "description": "Name the bank, assign it to an assistant, and set how much it may hold. The assignment survives renames of the agent, the bank, or the underlying integration. An assistant can hold more than one bank; each keeps its own size.",
+          "description": "Name the bank, assign it to an assistant, choose what it is, and set how much it may hold. An operational bank is shown in the assistant's prompt on every turn; a knowledge bank is not shown, only named, and is read when the assistant searches it. The assignment survives renames of the agent, the bank, or the underlying integration. An assistant can hold more than one bank; each keeps its own size.",
           "data": {
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant",
+            "bank_type": "Bank type",
             "max_chars": "Maximum characters"
           }
         },
         "reconfigure": {
           "title": "Edit memory bank",
-          "description": "Rename this bank, reassign it to a different assistant, or change its size. Renaming changes only the label — and the name the assistant uses to write to this bank; the memory stays with the bank.",
+          "description": "Rename this bank, reassign it to a different assistant, change what it is, or change its size. Changing the type changes only whether the entries are shown in the prompt or found by search — the entries, their ids and their size stay as they are. Renaming changes only the label — and the name the assistant uses to write to this bank; the memory stays with the bank.",
           "data": {
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant",
+            "bank_type": "Bank type",
             "max_chars": "Maximum characters"
           }
         }
@@ -52,6 +54,20 @@
       "memory_bank_id": {
         "name": "Memory bank",
         "description": "The bank to read."
+      }
+    }
+  },
+  "search": {
+    "name": "Search memory",
+    "description": "Finds memory entries whose text contains the words of the query, best match first, and returns their ids so they can be edited or deleted. Words are matched case-insensitively; an entry matching more words ranks higher. Leave the bank empty to search every bank. Knowledge banks are never shown in a prompt, so this is how they are read - but search covers every type, because a bank's type decides what is injected, not what exists.",
+    "fields": {
+      "query": {
+        "name": "Words to search for",
+        "description": "One or more words. Fewer and plainer words find more."
+      },
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "Optional. Search only this bank; leave it empty to search all of them."
       }
     }
   },

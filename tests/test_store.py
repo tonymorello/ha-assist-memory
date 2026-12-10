@@ -319,3 +319,94 @@ async def test_upgrade_drops_the_retired_entry_options(hass_stub):
     assert entry.options == {}
     # Idempotent: an entry with no options is left alone.
     upgrade_entry_options(hass_stub, entry)
+
+
+# --- bank types and keyword search -----------------------------------------
+
+import asyncio
+
+from ha_assist_memory.const import (
+    BANK_TYPE_KNOWLEDGE,
+    BANK_TYPE_OPERATIONAL,
+    SEARCH_RESULT_LIMIT,
+)
+from ha_assist_memory.store import bank_type as read_bank_type, search_stores, search_tokens
+
+
+def test_a_bank_written_before_types_existed_is_operational(bank):
+    assert read_bank_type(bank) == BANK_TYPE_OPERATIONAL
+
+
+def test_an_unreadable_type_falls_back_to_the_behavior_it_has(bank):
+    bank.data["bank_type"] = "whatever"
+    assert read_bank_type(bank) == BANK_TYPE_OPERATIONAL
+
+
+def test_the_store_reports_its_bank_type(hass_stub, entry):
+    entry.subentries["b1"].data["bank_type"] = BANK_TYPE_KNOWLEDGE
+    assert MemoryStore(hass_stub, entry, "b1").bank_type == BANK_TYPE_KNOWLEDGE
+
+
+def test_type_does_not_change_the_entries_or_the_cap(hass_stub, entry):
+    """Retyping is a view change; storage and limits are the same code."""
+    entry.subentries["b1"].data["bank_type"] = BANK_TYPE_KNOWLEDGE
+    store = MemoryStore(hass_stub, entry, "b1")
+
+    async def write():
+        return await store.async_add("A fact kept for lookup")
+
+    written = asyncio.run(write())
+    assert store.entries() == [written]
+    assert store.rendered() == f"- [{written['id']}] A fact kept for lookup"
+    assert store.max_chars == 200
+
+
+def test_query_words_are_words_and_short_ones_are_dropped():
+    assert search_tokens("Garage Door Code") == ["garage", "door", "code"]
+    assert search_tokens("nightstands, plural!") == ["nightstands", "plural"]
+    assert search_tokens("a b it ok") == ["it", "ok"]
+    assert search_tokens("!! ??") == []
+    assert search_tokens("garage garage door") == ["garage", "door"]
+
+
+def test_search_needs_an_actual_word_to_be_useful(store):
+    async def write():
+        return await store.async_add("The garage door code is 4 8 2 1")
+
+    written = asyncio.run(write())
+    assert search_stores([store], "a b c") == []
+    assert [hit["id"] for hit in search_stores([store], "CODE")] == [written["id"]]
+    assert search_stores([store], "") == []
+
+
+def test_search_stops_at_a_few_results(hass_stub, entry):
+    entry.subentries["b1"].data["bank_type"] = BANK_TYPE_KNOWLEDGE
+    store = MemoryStore(hass_stub, entry, "b1")
+
+    async def write():
+        for index in range(8):
+            await store.async_add(f"paper mill note number {index}")
+
+    asyncio.run(write())
+    hits = search_stores([store], "paper mill", limit=SEARCH_RESULT_LIMIT)
+    assert len(hits) == SEARCH_RESULT_LIMIT
+    assert all(hit["matches"] >= 2 for hit in hits)
+    assert [hit["matches"] for hit in hits] == sorted(
+        (hit["matches"] for hit in hits), reverse=True
+    )
+
+
+def test_search_results_carry_the_bank_they_came_from(hass_stub, entry):
+    entry.subentries["b1"].title = "janet"
+    entry.subentries["b1"].data["bank_type"] = BANK_TYPE_KNOWLEDGE
+    entry.subentries["b2"] = make_bank("b2", "rid-2", "household", cap=200)
+    janet = MemoryStore(hass_stub, entry, "b1")
+    household = MemoryStore(hass_stub, entry, "b2")
+
+    async def write():
+        await janet.async_add("gate code rotates monthly")
+        await household.async_add("gate code is at the shed")
+
+    asyncio.run(write())
+    hits = search_stores([janet, household], "gate code")
+    assert [(hit["bank"], hit["matches"]) for hit in hits] == [("janet", 2), ("household", 2)]

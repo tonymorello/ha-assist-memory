@@ -16,12 +16,16 @@ under one header. Agents with no bank assigned are memoryless; agents that
 don't select the API are untouched.
 
 Memories are structured entries with stable ids, and each bank has its own
-character cap; a write that would overflow it fails instead of truncating.
+character cap; a write that would overflow it fails instead of truncating. A
+bank is either operational — injected into every prompt, as above — or
+knowledge: never injected, named in the prompt only as something searchable,
+and read through keyword search. Type changes what is shown, not what is
+stored, so every path below works identically for both.
 Every bank is an entity showing usage of its own cap, and the bank settings
 dialog configures the bank itself. Its contents are read and written through
-services that mirror the agent's tools — ``list``, ``add``, ``update``,
-``remove`` — each naming the bank and, for a write to one entry, the entry's
-id; ``set`` replaces a whole bank in one call.
+services that mirror the agent's tools — ``list``, ``search``, ``add``,
+``update``, ``remove`` — each naming the bank and, for a write to one entry,
+the entry's id; ``set`` replaces a whole bank in one call.
 """
 
 from __future__ import annotations
@@ -56,6 +60,7 @@ from .const import (
     CONF_CONTENT,
     CONF_ENTRY_ID,
     CONF_MEMORIES,
+    CONF_QUERY,
     CONF_TEXT,
     DOMAIN,
     ENTRY_CREATED,
@@ -64,6 +69,7 @@ from .const import (
     ENTRY_UPDATED,
     SERVICE_ADD,
     SERVICE_LIST,
+    SERVICE_SEARCH,
     SERVICE_REMOVE,
     SERVICE_SET,
     SERVICE_UPDATE,
@@ -72,6 +78,7 @@ from .const import (
 from .llm_api import MemoryAPI
 from .store import (
     MemoryStore,
+    search_stores,
     MemoryStoreError,
     upgrade_bank,
     upgrade_entry_options,
@@ -171,6 +178,18 @@ class MemoryManager:
             if subentry_id not in self._entry.subentries:
                 self._stores.pop(subentry_id)
 
+    def bank_stores(self) -> list[MemoryStore]:
+        """Every bank of this entry, in a stable order.
+
+        Only search needs the whole set: a search that names no bank answers
+        across all of them.
+        """
+        return [
+            self._store_for(subentry)
+            for _subentry_id, subentry in sorted(self._entry.subentries.items())
+            if subentry.subentry_type == SUBENTRY_TYPE_BANK
+        ]
+
     def store_for_bank(self, subentry_id: str) -> MemoryStore:
         """The store behind a service-selected memory bank."""
         subentry = self._entry.subentries.get(subentry_id)
@@ -185,6 +204,16 @@ class MemoryManager:
             )
         except MemoryStoreError as err:
             raise ServiceValidationError(str(err)) from err
+
+    async def handle_search(self, call: ServiceCall) -> dict:
+        """Keyword search: one bank when one is named, otherwise all of them."""
+        if CONF_BANK_ID in call.data:
+            stores = [self.store_for_bank(call.data[CONF_BANK_ID])]
+        else:
+            stores = self.bank_stores()
+        query = call.data[CONF_QUERY]
+        found = search_stores(stores, query)
+        return {"query": query, "count": len(found), "entries": found}
 
     def _target(self, call: ServiceCall) -> MemoryStore:
         """The named bank, with nothing else inferred."""
@@ -372,6 +401,16 @@ def service_description(name: str, entry: ConfigEntry) -> dict:
 
 # Service name -> (schema builder, response support). Handlers are named
 # ``handle_<service>`` on the manager, so the table stays a one-liner each.
+SERVICE_NAMES = (
+    SERVICE_LIST,
+    SERVICE_SEARCH,
+    SERVICE_ADD,
+    SERVICE_UPDATE,
+    SERVICE_REMOVE,
+    SERVICE_SET,
+)
+
+
 def register_services(
     hass: HomeAssistant, entry: ConfigEntry, manager: MemoryManager
 ) -> None:
@@ -388,6 +427,16 @@ def register_services(
         (
             SERVICE_LIST,
             vol.Schema({vol.Required(CONF_BANK_ID): bank}),
+            SupportsResponse.ONLY,
+        ),
+        (
+            SERVICE_SEARCH,
+            vol.Schema(
+                {
+                    vol.Required(CONF_QUERY): text,
+                    vol.Optional(CONF_BANK_ID): bank,
+                }
+            ),
             SupportsResponse.ONLY,
         ),
         (
@@ -471,7 +520,7 @@ async def async_setup_entry(
     # re-registering whenever either changes — including entries the agent
     # writes, so the human surface never falls behind the memory.
     register_services(hass, entry, manager)
-    for name in (SERVICE_LIST, SERVICE_ADD, SERVICE_UPDATE, SERVICE_REMOVE, SERVICE_SET):
+    for name in SERVICE_NAMES:
         entry.async_on_unload(lambda name=name: hass.services.async_remove(DOMAIN, name))
 
     signature = service_signature(entry)

@@ -16,7 +16,12 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 
 from homeassistant.config_entries import (
     ConfigFlow,
@@ -28,21 +33,36 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    BANK_TYPE_KNOWLEDGE,
+    BANK_TYPE_OPERATIONAL,
     CONF_AGENT_ENTITY_ID,
+    CONF_BANK_TYPE,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
+    DEFAULT_BANK_TYPE,
     DEFAULT_MAX_CHARS,
     DOMAIN,
     SUBENTRY_TYPE_BANK,
 )
-from .store import bank_max_chars
+from .store import bank_max_chars, bank_type
 
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
+
+# The labels are written out rather than translated because the choice is the
+# behaviour, not a value: a form that says "knowledge" without saying what it
+# does is a form nobody can answer.
+_BANK_TYPE_CHOICES = [
+    {"value": BANK_TYPE_OPERATIONAL, "label": "Operational — shown in every prompt"},
+    {"value": BANK_TYPE_KNOWLEDGE, "label": "Knowledge — searched on demand"},
+]
 
 _BANK_SCHEMA = vol.Schema(
     {
         vol.Required("bank_name"): str,
         vol.Required("agent"): EntitySelector(EntitySelectorConfig(domain="conversation")),
+        vol.Required(CONF_BANK_TYPE, default=DEFAULT_BANK_TYPE): SelectSelector(
+            SelectSelectorConfig(options=_BANK_TYPE_CHOICES)
+        ),
         vol.Required(CONF_MAX_CHARS, default=DEFAULT_MAX_CHARS): _CAP_SCHEMA,
     }
 )
@@ -102,7 +122,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Create a bank: name + agent assignment + its own cap."""
+        """Create a bank: name, agent assignment, type, and its own cap."""
         if user_input is None:
             return self.async_show_form(step_id="user", data_schema=_BANK_SCHEMA)
         if self._name_taken(user_input["bank_name"]):
@@ -124,6 +144,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
             data={
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
+                CONF_BANK_TYPE: user_input[CONF_BANK_TYPE],
                 CONF_MAX_CHARS: user_input[CONF_MAX_CHARS],
             },
         )
@@ -131,7 +152,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Rename, re-assign, or re-cap a bank."""
+        """Rename, re-assign, re-type, or re-cap a bank."""
         subentry = self._get_reconfigure_subentry()
         if user_input is None:
             return self.async_show_form(
@@ -141,6 +162,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                     {
                         "bank_name": subentry.title,
                         "agent": subentry.data.get(CONF_AGENT_ENTITY_ID),
+                        CONF_BANK_TYPE: bank_type(subentry),
                         CONF_MAX_CHARS: bank_max_chars(subentry),
                     },
                 ),
@@ -167,6 +189,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
             data_updates={
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
+                CONF_BANK_TYPE: user_input[CONF_BANK_TYPE],
                 CONF_MAX_CHARS: user_input[CONF_MAX_CHARS],
             },
         )

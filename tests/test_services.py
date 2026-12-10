@@ -1,8 +1,9 @@
-"""Tests for the service surface: read a bank, then address one entry.
+"""Tests for the service surface: read a bank, search it, address one entry.
 
 Everything here is the human-facing path, so it is checked against the same
-store the agent writes through: a fact added by the agent must be listable and
-deletable by id, and a write that overflows a bank must fail loudly.
+store the agent writes through: a fact added by the agent must be listable,
+findable and deletable by id, and a write that overflows a bank must fail
+loudly. One bank is knowledge type to prove search and editing do not care.
 """
 
 from types import SimpleNamespace
@@ -20,16 +21,20 @@ from ha_assist_memory import (
 from homeassistant.helpers.service import SERVICE_DESCRIPTION_CACHE
 
 from ha_assist_memory.const import (
+    BANK_TYPE_KNOWLEDGE,
     CONF_BANK_ID,
     DOMAIN,
     CONF_CONTENT,
  CONF_ENTRY_ID,
     CONF_MAX_CHARS,
     CONF_MEMORIES,
+    CONF_QUERY,
+    SEARCH_RESULT_LIMIT,
     CONF_TEXT,
     SERVICE_ADD,
     SERVICE_LIST,
     SERVICE_REMOVE,
+    SERVICE_SEARCH,
     SERVICE_SET,
     SERVICE_UPDATE,
 )
@@ -42,7 +47,9 @@ def entry():
     return FakeEntry(
         subentries={
             "b1": make_bank("b1", "rid-janet", "janet", cap=5000),
-            "b2": make_bank("b2", "rid-janet", "household", cap=200),
+            "b2": make_bank(
+                "b2", "rid-janet", "household", cap=200, bank_type=BANK_TYPE_KNOWLEDGE
+            ),
         },
     )
 
@@ -196,6 +203,7 @@ async def test_update_reports_the_cap_instead_of_truncating(manager):
     "handler",
     [
         lambda m: m.handle_list(call(memory_bank_id="nope")),
+        lambda m: m.handle_search(call(query="x", memory_bank_id="nope")),
         lambda m: m.handle_add(call(memory_bank_id="nope", content="x")),
         lambda m: m.handle_update(call(memory_bank_id="nope", memory_id="a", text="x")),
         lambda m: m.handle_remove(call(memory_bank_id="nope", memory_id="a")),
@@ -205,6 +213,81 @@ async def test_update_reports_the_cap_instead_of_truncating(manager):
 async def test_every_service_rejects_an_unknown_bank(manager, handler):
     with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
         await handler(manager)
+
+
+async def test_search_finds_across_banks_and_names_the_bank_and_id(manager):
+    """Type decides what is injected, not what can be found — so a knowledge
+    bank is searched exactly like an operational one."""
+    janet = manager.store_for_bank("b1")
+    household = manager.store_for_bank("b2")
+    wake = await janet.async_add("The wake word is Janet")
+    maxim = await janet.async_add("Tony's mother's maxim is in Italian")
+    code = await household.async_add("The garage door code is 4 8 2 1")
+
+    response = await manager.handle_search(call(query="garage door code"))
+
+    assert response["query"] == "garage door code"
+    assert response["count"] == 1
+    found = response["entries"][0]
+    assert found["id"] == code["id"]
+    assert found["bank"] == "household"
+    assert found["text"] == "The garage door code is 4 8 2 1"
+    assert found["matches"] == 3
+
+    both = await manager.handle_search(call(query="janet tony italian"))
+    # The maxim matches two of the three words, so it comes first; the bank
+    # field says which bank each id belongs to.
+    assert [e["id"] for e in both["entries"]] == [maxim["id"], wake["id"]]
+    assert [e["matches"] for e in both["entries"]] == [2, 1]
+    assert [e["bank"] for e in both["entries"]] == ["janet", "janet"]
+
+
+async def test_search_scopes_to_the_named_bank(manager):
+    janet = manager.store_for_bank("b1")
+    household = manager.store_for_bank("b2")
+    await janet.async_add("The garage door code for the house is 1 2 3 4")
+    code = await household.async_add("The garage door code is 4 8 2 1")
+
+    response = await manager.handle_search(
+        call(query="garage door code", memory_bank_id="b2")
+    )
+    assert [e["id"] for e in response["entries"]] == [code["id"]]
+
+
+async def test_search_ranks_best_match_first_and_stops_at_a_few(manager):
+    store = manager.store_for_bank("b1")
+    for text in (
+        "printer",
+        "printer paper mill",
+        "paper mill in Conover prints nothing at all",
+        "the paper mill printer jam log for the weekend",
+    ):
+        await store.async_add(text)
+
+    response = await manager.handle_search(call(query="paper mill printer"))
+    assert [e["matches"] for e in response["entries"]] == [3, 3, 2, 1]
+    assert response["count"] == len(response["entries"]) <= SEARCH_RESULT_LIMIT
+    # Storage order breaks ties, so the answer is stable, not arbitrary.
+    assert response["entries"][0]["text"] == "printer paper mill"
+
+
+async def test_search_is_case_insensitive_and_ignores_punctuation(manager):
+    store = manager.store_for_bank("b1")
+    entry = await store.async_add("Nightstands means BOTH nightstands")
+
+    for query in ("nightstands", "NIGHTSTANDS", "nightstands, plural!"):
+        response = await manager.handle_search(call(query=query))
+        assert [e["id"] for e in response["entries"]] == [entry["id"]]
+
+    # Single letters are noise, so they find nothing rather than everything.
+    assert (await manager.handle_search(call(query="a b")))["count"] == 0
+
+
+async def test_search_says_so_when_nothing_matches(manager):
+    await manager.store_for_bank("b1").async_add("The wake word is Janet")
+    response = await manager.handle_search(call(query="subwoofer"))
+    assert response["count"] == 0
+    assert response["entries"] == []
 
 
 def test_entry_options_offer_ids_labelled_by_bank_and_fact(manager, entry):
@@ -283,6 +366,7 @@ def test_all_memory_services_are_registered_with_live_dropdowns(services_hass, e
 
     assert set(services_hass.services.registered) == {
         SERVICE_LIST,
+        SERVICE_SEARCH,
         SERVICE_ADD,
         SERVICE_UPDATE,
         SERVICE_REMOVE,
@@ -305,6 +389,7 @@ def test_service_schemas_name_the_bank_and_the_entry(services_hass, entry, manag
 
     for name, expected in (
         (SERVICE_LIST, {CONF_BANK_ID}),
+        (SERVICE_SEARCH, {CONF_QUERY, CONF_BANK_ID}),
         (SERVICE_ADD, {CONF_BANK_ID, CONF_CONTENT}),
         (SERVICE_UPDATE, {CONF_BANK_ID, CONF_ENTRY_ID, CONF_TEXT}),
         (SERVICE_REMOVE, {CONF_BANK_ID, CONF_ENTRY_ID}),
@@ -313,32 +398,41 @@ def test_service_schemas_name_the_bank_and_the_entry(services_hass, entry, manag
         assert {str(key) for key in schemas[name].schema} == expected
 
 
+def schemas_of(services_hass):
+    return {
+        name: schema
+        for name, (_h, schema, _k) in services_hass.services.registered.items()
+    }
+
+
 async def test_the_actions_form_is_fields_not_yaml(services_hass, entry, manager):
     """The UI builds its form from the service description, so every field of
     every service has to arrive with a widget — otherwise the dialog falls back
     to a raw YAML box."""
-    import asyncio
-
     await manager.store_for_bank("b1").async_add("Bins go out Wednesday")
     register_services(services_hass, entry, manager)
 
-    for name in (SERVICE_LIST, SERVICE_ADD, SERVICE_UPDATE, SERVICE_REMOVE, SERVICE_SET):
+    for name, schema in schemas_of(services_hass).items():
         desc = description(services_hass, name)
         assert desc["name"] and desc["description"]
+        # Not isinstance(): HA imports probatio in place of voluptuous, so the
+        # marker class the plugin builds with is not the one this module sees.
+        required = {
+            str(key): type(key).__name__ == "Required" for key in schema.schema
+        }
+        assert set(desc["fields"]) == set(required), f"{name} offers the wrong fields"
         for field, metadata in desc["fields"].items():
             assert metadata["name"], f"{name}.{field} has no label"
             assert metadata["description"], f"{name}.{field} has no description"
-            assert metadata["required"] is True, f"{name}.{field} is not marked required"
+            assert (
+                metadata["required"] is required[field]
+            ), f"{name}.{field} disagrees with the schema behind it"
             assert "selector" in metadata, f"{name}.{field} has no widget"
 
 
 async def test_the_fields_offered_match_the_schema_behind_them(services_hass, entry, manager):
     register_services(services_hass, entry, manager)
-    schemas = {
-        name: schema
-        for name, (_h, schema, _k) in services_hass.services.registered.items()
-    }
-    for name, schema in schemas.items():
+    for name, schema in schemas_of(services_hass).items():
         required = {str(key) for key in schema.schema}
         assert set(description(services_hass, name)["fields"]) == required
 
