@@ -66,7 +66,8 @@ which subject a fact belongs to is a silent mistake.
   or beside a knowledge bank's name and count. It is the only thing that tells
   an agent the difference between "household" and "work", so it is what makes
   choosing a destination a decision instead of a guess. Capped at 200
-  characters by the form itself: the note is paid for on every prompt.
+  characters — the dialog refuses a longer note rather than clipping it, because
+  the note is paid for on every prompt.
 - **Every bank is listed, empty ones as empty.** A bank the agent has never
   heard of is a bank it will never write to, so an empty bank is named and
   offered as somewhere to write rather than left out. The marking is per bank:

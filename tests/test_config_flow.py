@@ -22,6 +22,8 @@ from ha_assist_memory.const import (
     SUBENTRY_TYPE_BANK,
 )
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
+from homeassistant.helpers import config_validation as cv
+from probatio.codecs.fields import to_field_list
 from homeassistant.helpers.selector import EntitySelector
 
 PKG = Path(__file__).parent.parent / "custom_components/ha_assist_memory"
@@ -298,16 +300,25 @@ async def test_reconfigure_rejects_a_name_another_bank_has():
     assert writes == []
 
 
-def test_the_description_field_is_capped_by_the_schema():
-    """The schema is the only place the limit lives. It is also the field the
-    form validates against, so a long note is refused before the step runs."""
-    field = config_flow._BANK_SCHEMA.schema[CONF_DESCRIPTION]
-    assert field("") == ""
-    assert field("  Household run  ") == "Household run"
-    assert field("a" * MAX_BANK_DESCRIPTION) == "a" * MAX_BANK_DESCRIPTION
-    with pytest.raises(Exception) as exc:
-        field("a" * (MAX_BANK_DESCRIPTION + 1))
-    assert "description_too_long" in str(exc.value)
+def test_the_bank_form_serializes_into_form_fields():
+    """Home Assistant hands the frontend a serialized form (probatio's field
+    codec). Anything it cannot serialize fails the request with a 500 and the UI
+    says "Config flow could not be loaded" — which is exactly what a validator
+    chain on the description field did, so the field is plain text and the limit
+    is checked in the step instead."""
+    fields = to_field_list(
+        config_flow._BANK_SCHEMA, custom_serializer=cv.custom_serializer
+    )
+    assert [field["name"] for field in fields] == [
+        "bank_name",
+        "agent",
+        CONF_BANK_TYPE,
+        CONF_MAX_CHARS,
+        CONF_DESCRIPTION,
+    ]
+    described = [f for f in fields if f["name"] == CONF_DESCRIPTION][0]
+    assert described["required"] is False
+    assert described["optional"] is True
 
 
 def test_the_description_is_labelled_and_explained():
@@ -343,3 +354,46 @@ async def test_reconfigure_prefills_the_description_it_already_has():
     assert suggested_value(shown["data_schema"], CONF_DESCRIPTION) == (
         "How the household is run"
     )
+
+
+def _bank_input(description):
+    return {
+        "bank_name": "Household",
+        "agent": "conversation.x",
+        CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
+        CONF_MAX_CHARS: 1500,
+        CONF_DESCRIPTION: description,
+    }
+
+
+async def test_add_refuses_a_description_over_the_limit():
+    """The cap is enforced where the form can say so: the note is shown on every
+    prompt, so it is refused rather than silently clipped."""
+    entry = FakeEntry(subentries={})
+    flow = _flow(entry, source=SOURCE_USER, writes=[])
+    shown = await flow.async_step_user(_bank_input("a" * (MAX_BANK_DESCRIPTION + 1)))
+    assert shown["errors"]["base"] == "description_too_long"
+    # What was typed stays in the form; only the note is refused.
+    assert suggested_value(shown["data_schema"], "bank_name") == "Household"
+
+
+async def test_a_description_exactly_at_the_limit_is_stored():
+    entry = FakeEntry(subentries={})
+    created = []
+    flow = _flow(entry, source=SOURCE_USER, writes=created)
+    with stubbed_agent_registry():
+        result = await flow.async_step_user(_bank_input("a" * MAX_BANK_DESCRIPTION))
+    assert result["type"] == "create_entry"
+    assert len(result["data"][CONF_DESCRIPTION]) == MAX_BANK_DESCRIPTION
+
+
+async def test_reconfigure_refuses_a_description_over_the_limit():
+    bank = make_bank("b1", "rid-old", "Household", description="How it runs")
+    entry = FakeEntry(subentries={"b1": bank})
+    writes = []
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=writes)
+    shown = await flow.async_step_reconfigure(
+        _bank_input("a" * (MAX_BANK_DESCRIPTION + 1))
+    )
+    assert shown["errors"]["base"] == "description_too_long"
+    assert writes == []

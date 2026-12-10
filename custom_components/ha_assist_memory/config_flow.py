@@ -51,12 +51,12 @@ from .store import bank_description, bank_max_chars, bank_type
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
 
 # A bank's description is a routing hint paid for on every prompt, so it is
-# capped: the schema is the only place that limit lives, and Home Assistant
-# validates the form against it before the step handler runs. `str` rather than
-# cv.string because an omitted note arrives as the empty default.
-_DESCRIPTION_SCHEMA = vol.All(
-    str, str.strip, vol.Length(max=MAX_BANK_DESCRIPTION, msg="description_too_long")
-)
+# capped. The cap cannot be expressed in the form schema: Home Assistant 2026.12
+# serializes the form for the frontend with probatio's field codec, and a
+# validator chain (`All(str, Length(max=…))`, or even `cv.string`) is not
+# serializable there — it fails the request with a 500, "unable to serialize
+# schema". So the field is plain text, like the bank's name, and the limit is
+# checked in the step, which is where the name-uniqueness rule is enforced too.
 
 # The labels are written out rather than translated because the choice is the
 # behaviour, not a value: a form that says "knowledge" without saying what it
@@ -74,7 +74,7 @@ _BANK_SCHEMA = vol.Schema(
             SelectSelectorConfig(options=_BANK_TYPE_CHOICES)
         ),
         vol.Required(CONF_MAX_CHARS, default=DEFAULT_MAX_CHARS): _CAP_SCHEMA,
-        vol.Optional(CONF_DESCRIPTION, default=""): _DESCRIPTION_SCHEMA,
+        vol.Optional(CONF_DESCRIPTION, default=""): str,
     }
 )
 
@@ -142,6 +142,12 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 data_schema=self.add_suggested_values_to_schema(_BANK_SCHEMA, user_input),
                 errors={"base": "bank_name_taken"},
             )
+        if len(user_input.get(CONF_DESCRIPTION, "").strip()) > MAX_BANK_DESCRIPTION:
+            return self.async_show_form(
+                step_id="user",
+                data_schema=self.add_suggested_values_to_schema(_BANK_SCHEMA, user_input),
+                errors={"base": "description_too_long"},
+            )
         result = self._resolve(user_input)
         if isinstance(result, str):
             return self.async_show_form(
@@ -186,6 +192,12 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 step_id="reconfigure",
                 data_schema=self.add_suggested_values_to_schema(_BANK_SCHEMA, user_input),
                 errors={"base": "bank_name_taken"},
+            )
+        if len(user_input.get(CONF_DESCRIPTION, "").strip()) > MAX_BANK_DESCRIPTION:
+            return self.async_show_form(
+                step_id="reconfigure",
+                data_schema=self.add_suggested_values_to_schema(_BANK_SCHEMA, user_input),
+                errors={"base": "description_too_long"},
             )
         result = self._resolve(user_input)
         if isinstance(result, str):
