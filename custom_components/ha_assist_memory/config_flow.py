@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
 
 from homeassistant.config_entries import (
     ConfigFlow,
@@ -39,7 +40,7 @@ _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
 _BANK_SCHEMA = vol.Schema(
     {
         vol.Required("bank_name"): str,
-        vol.Required("agent"): {"domain": "conversation"},
+        vol.Required("agent"): EntitySelector(EntitySelectorConfig(domain="conversation")),
     }
 )
 

@@ -13,7 +13,11 @@
   },
   "config_subentries": {
     "memory_bank": {
-      "title": "Memory bank",
+      "entry_type": "Memory bank",
+      "initiate_flow": {
+        "user": "Add memory bank",
+        "reconfigure": "Edit memory bank"
+      },
       "step": {
         "user": {
           "title": "Add memory bank",
