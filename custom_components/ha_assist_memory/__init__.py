@@ -19,7 +19,8 @@ from typing import Callable
 import homeassistant.helpers.config_validation as cv
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers import llm
+from homeassistant.helpers import device_registry as dr, entity_registry as er, llm
+from homeassistant.util import slugify
 
 from .const import (
     CONF_MAX_CHARS,
@@ -48,6 +49,47 @@ class MemoryManager:
         self._entry = entry
         self._base_dir = Path(hass.config.config_dir) / MEMORY_DIR_NAME
         self._stores: dict[str, MemoryStore] = {}
+        self._scope_cache: dict[str, str] = {}
+
+    def invalidate_scope_cache(self) -> None:
+        """Drop cached name resolutions (agent renames/registry changes)."""
+        self._scope_cache.clear()
+
+    def _scope_key(self, platform: str | None) -> str:
+        """Scope name for a call. Conversation entities scope by NAME.
+
+        Resolution order for ``conversation.<entity_id>``: the entity's
+        custom name override, else the name of its device (for subentry
+        entities, the subentry title = the agent's visible name), else the
+        entity id tail. Renaming the agent renames its scope; changing the
+        integration does not.
+        """
+        if not platform:
+            return UNKNOWN_AGENT
+        cached = self._scope_cache.get(platform)
+        if cached is not None:
+            return cached
+        key = platform
+        if platform.startswith("conversation."):
+            try:
+                reg_entry = er.async_get(self._hass).async_get(platform)
+            except Exception:  # pragma: no cover - stub hass in tests
+                reg_entry = None
+            name = None
+            if reg_entry is not None:
+                name = reg_entry.name
+                if not name and reg_entry.device_id:
+                    try:
+                        device = dr.async_get(self._hass).async_get(
+                            reg_entry.device_id
+                        )
+                    except Exception:  # pragma: no cover - stub hass
+                        device = None
+                    if device is not None:
+                        name = device.name_by_user or device.name
+            key = slugify(name or platform.partition(".")[2]) or UNKNOWN_AGENT
+        self._scope_cache[platform] = key
+        return key
 
     @property
     def base_dir(self) -> Path:
@@ -61,7 +103,7 @@ class MemoryManager:
             return DEFAULT_MAX_CHARS
 
     def store_for(self, platform: str | None, max_chars: int) -> MemoryStore:
-        key = platform or UNKNOWN_AGENT
+        key = self._scope_key(platform)
         store = self._stores.get(key)
         if store is None:
             path = self._base_dir / key / MEMORY_FILENAME
@@ -101,6 +143,23 @@ async def async_setup_entry(
     hass.services.async_register(DOMAIN, SERVICE_CLEAR, handle_clear)
     entry.async_on_unload(
         lambda: hass.services.async_unregister(DOMAIN, SERVICE_CLEAR)
+    )
+
+    def on_registry_update(event) -> None:
+        if event.data.get("domain") == "conversation":
+            manager.invalidate_scope_cache()
+
+    entry.async_on_unload(
+        hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED, on_registry_update
+        )
+    )
+    # Subentry/agent renames change device names → scope must re-resolve.
+    entry.async_on_unload(
+        hass.bus.async_listen(
+            dr.EVENT_DEVICE_REGISTRY_UPDATED,
+            lambda event: manager.invalidate_scope_cache(),
+        )
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

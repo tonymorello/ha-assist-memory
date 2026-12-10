@@ -27,14 +27,15 @@ Selection happens **in each conversation agent's own settings**, and it is
 all-or-nothing: selecting **Memory Management** gives the agent its memory
 (prompt + tools); not selecting it leaves the agent exactly as it was.
 
-Scoping is automatic per conversation integration: files never bleed between
-different integrations. Agents that share one integration (e.g. multiple
-subentries of the same provider) share its file — identity comes from the LLM
-context, which carries the integration, not the subentry.
+Scoping follows the **agent's name**, not its integration. Conversation
+providers that pass their entity identity (our `local_openai_compatible`
+fork does) get memory keyed to the agent's name — moving Janet to a
+different provider keeps her memory, because the name is the identity.
+Providers that only report their integration domain get domain-scoped files.
 
-- **Storage**: `<config>/memory/<agent>/MEMORY.md`, keyed by the agent's
-  conversation integration, created on first write. Entries separated by `§`,
-  written atomically (temp file + rename), serialized with a lock.
+- **Storage**: `<config>/memory/<agent>/MEMORY.md`, named after the agent,
+  created on first write. Entries separated by `§`, written atomically
+  (temp file + rename), serialized with a lock.
 - **Cap**: hard character limit per file (default 5000, adjustable in the
   integration's options). Checked on the final state of every write — an
   overflowing write fails and tells the agent to consolidate in one

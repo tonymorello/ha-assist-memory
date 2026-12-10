@@ -5,8 +5,8 @@ clear:
     scope:
       name: Scope
       description: >-
-        Name of the memory scope (the directory under the memory folder, e.g.
-        the conversation integration domain).
+        Name of the memory scope (the directory under the memory folder,
+        e.g. the agent name).
       required: true
       example: local_openai_compatible
       selector:

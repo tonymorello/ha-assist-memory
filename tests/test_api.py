@@ -64,6 +64,12 @@ def test_store_is_created_per_platform_keyed_by_name(manager, tmp_path):
     assert manager.store_for("janet_voice", 5000) is store
 
 
+def test_conversation_entities_scope_by_entity_tail_without_registry(manager, tmp_path):
+    # Stub hass has no entity registry: fallback is the entity id tail.
+    store = manager.store_for("conversation.janet_agent", 5000)
+    assert store.path == tmp_path / "memory" / "janet_agent" / "MEMORY.md"
+
+
 def test_unknown_platform_gets_its_own_store(manager):
     store = manager.store_for(None, 5000)
     assert store.path.parent.name == "unknown_agent"
