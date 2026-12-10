@@ -151,10 +151,10 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 ),
             )
         bound_id, entity_id = self._rebind
-        return self.async_update_entry(
+        return self.async_update_and_abort(
+            self._get_reconfigure_entry(),
             subentry,
-            data={
-                **subentry.data,
+            data_updates={
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
                 CONTENT_FIELD: _normalize_human(user_input.get("content", "")),
