@@ -14,15 +14,16 @@ its id selects the bank, whose content is injected into the agent's system
 prompt and mutated through the write tools. Agents with no bank assigned are
 memoryless; agents that don't select the API are untouched.
 
-Every bank is an entity showing usage of its character cap, and the
-``set`` targets bank entities directly.
+Every bank is an entity showing usage of its character cap; the ``set``
+service offers the banks in a dropdown, and the bank settings dialog edits
+its memory prefilled with the current content.
 """
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
@@ -30,9 +31,9 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
 from homeassistant.helpers import entity_registry as er, llm
 from homeassistant.helpers.selector import (
-    EntityFilterSelectorConfig,
-    EntitySelector,
-    EntitySelectorConfig,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
 )
@@ -115,44 +116,49 @@ class MemoryManager:
             self._hass, self._entry, bank.subentry_id, self.max_chars
         )
 
-    def store_for_entity(self, entity_id: str) -> MemoryStore:
-        """The store behind a service-selected memory bank entity."""
-        reg_entry = self._registry_entry(entity_id)
-        if (
-            reg_entry is None
-            or getattr(reg_entry, "platform", None) != DOMAIN
-            or not getattr(reg_entry, "unique_id", None)
-        ):
-            raise ServiceValidationError("Unknown memory bank entity")
-        prefix = f"{self._entry.entry_id}-"
-        if not reg_entry.unique_id.startswith(prefix):
-            raise ServiceValidationError("Unknown memory bank entity")
-        subentry = self._entry.subentries.get(reg_entry.unique_id[len(prefix) :])
+    def store_for_bank(self, subentry_id: str) -> MemoryStore:
+        """The store behind a service-selected memory bank."""
+        subentry = self._entry.subentries.get(subentry_id)
         if subentry is None or subentry.subentry_type != SUBENTRY_TYPE_BANK:
-            raise ServiceValidationError("Unknown memory bank entity")
+            raise ServiceValidationError("Unknown memory bank")
         return MemoryStore(
             self._hass, self._entry, subentry.subentry_id, self.max_chars
         )
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
-            await self.store_for_entity(call.data["entity"]).async_set(
+            await self.store_for_bank(call.data["bank"]).async_set(
                 call.data["content"]
             )
         except MemoryStoreError as err:
             raise ServiceValidationError(str(err)) from err
 
 
-def bank_entity_selector() -> EntitySelector:
-    """Services target the integration's own memory bank entities."""
-    return EntitySelector(
-        EntitySelectorConfig(
-            filter=[
-                EntityFilterSelectorConfig(
-                    integration=DOMAIN, domain="sensor"
-                )
-            ]
-        )
+def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
+    """Live list of the entry's memory banks for the service dropdown."""
+    return [
+        SelectOptionDict(value=subentry_id, label=subentry.title)
+        for subentry_id, subentry in entry.subentries.items()
+        if subentry.subentry_type == SUBENTRY_TYPE_BANK
+    ]
+
+
+def register_services(hass: HomeAssistant, entry: ConfigEntry, manager: MemoryManager) -> None:
+    """Register ``set`` with a dropdown of the currently existing banks."""
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET,
+        manager.handle_set,
+        vol.Schema(
+            {
+                vol.Required("bank"): SelectSelector(
+                    SelectSelectorConfig(options=bank_options(entry))
+                ),
+                vol.Required("content"): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                ),
+            }
+        ),
     )
 
 
@@ -209,24 +215,25 @@ async def async_setup_entry(
     entry.async_on_unload(unregister)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
 
-    # Services target memory bank entities directly.
-    entity_selector = bank_entity_selector()
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_SET,
-        manager.handle_set,
-        vol.Schema(
-            {
-                vol.Required("entity"): entity_selector,
-                vol.Required("content"): TextSelector(
-                    TextSelectorConfig(multiline=True)
-                ),
-            }
-        ),
-    )
+    # Services expose the currently existing banks as a dropdown, kept
+    # live by re-registering whenever the bank set or titles change.
+    register_services(hass, entry, manager)
     entry.async_on_unload(
         lambda: hass.services.async_remove(DOMAIN, SERVICE_SET)
     )
+
+    signature = tuple((o["value"], o["label"]) for o in bank_options(entry))
+
+    def on_entry_change(change: Any, reason: Any = None) -> None:
+        nonlocal signature
+        current = tuple(
+            (o["value"], o["label"]) for o in bank_options(entry)
+        )
+        if current != signature:
+            signature = current
+            register_services(hass, entry, manager)
+
+    entry.async_add_listener(on_entry_change)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

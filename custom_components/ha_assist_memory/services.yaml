@@ -1,15 +1,15 @@
 set:
   name: Set memory contents
   description: >-
-    Replaces a memory bank's contents. The bank's current content is shown
-    in its entity's "content" attribute: copy it, edit it, and submit the
-    complete result. Entries are separated by the section marker and the
-    character cap is enforced; deleting a bank deletes its memory entirely.
+    Replaces a memory bank's contents. Prefer editing the bank directly in
+    its settings dialog, which shows the current content ready to edit; this
+    service is for automations. Entries are separated by the section marker
+    and the character cap is enforced; deleting a bank deletes its memory.
   fields:
-    entity:
+    bank:
       name: Memory bank
       description: >-
-        The memory bank's entity.
+        One of the existing memory banks.
     content:
       name: Contents
       description: >-

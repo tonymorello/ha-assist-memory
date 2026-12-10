@@ -163,33 +163,39 @@ async def test_deleting_a_bank_deletes_its_memory(manager):
     assert manager.store_for_call("conversation.sylph_agent").bank_id == "b2"
 
 
-def test_store_for_entity_resolves_bank(manager):
-    assert manager.store_for_entity("sensor.janet_memory").bank_id == "b1"
-    assert manager.store_for_entity("sensor.sylph_memory").bank_id == "b2"
+def test_bank_options_lists_live_banks(manager):
+    from ha_assist_memory import bank_options
+
+    options = bank_options(manager._entry)
+    assert {o["value"]: o["label"] for o in options} == {
+        "b1": "janet",
+        "b2": "sylph",
+    }
 
 
-def test_store_for_entity_rejects_foreign_entity(manager):
+def test_store_for_bank_resolves(manager):
+    assert manager.store_for_bank("b1").bank_id == "b1"
+
+
+def test_store_for_bank_rejects_unknown(manager):
     from homeassistant.core import ServiceValidationError
 
-    for bad in ("sensor.someone_elses", "conversation.janet_renamed_after_ui_edit"):
-        with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
-            manager.store_for_entity(bad)
+    with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
+        manager.store_for_bank("nope")
 
 
 async def test_set_service_targets_bank_entity(manager, entry):
     await manager.handle_set(
-        SimpleNamespace(
-            data={"entity": "sensor.sylph_memory", "content": "one fact\nsecond fact"}
-        )
+        SimpleNamespace(data={"bank": "b2", "content": "one fact\nsecond fact"})
     )
     content = entry.subentries["b2"].data[CONTENT_FIELD]
     assert "one fact" in content and "second fact" in content
 
 
-async def test_service_rejects_unknown_bank_entity(manager):
+async def test_service_rejects_unknown_bank(manager):
     from homeassistant.core import ServiceValidationError
 
-    with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
+    with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
         await manager.handle_set(
-            SimpleNamespace(data={"entity": "sensor.nope", "content": "x"})
+            SimpleNamespace(data={"bank": "nope", "content": "x"})
         )

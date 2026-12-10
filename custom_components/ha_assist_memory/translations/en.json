@@ -34,6 +34,13 @@
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant"
           }
+        },
+        "memory": {
+          "title": "Edit memory",
+          "description": "The bank's current contents, ready to edit. One fact per line, or separate entries with the section marker (§); empty lines and control characters are dropped. The character cap applies.",
+          "data": {
+            "content": "Contents"
+          }
         }
       },
       "error": {
@@ -44,15 +51,15 @@
   "services": {
     "set": {
       "name": "Set memory contents",
-      "description": "Replaces a memory bank's contents. The bank's current content is shown in its entity's \"content\" attribute: copy it, edit it, and submit the complete result. Entries are separated by the section marker and the character cap is enforced; deleting a bank deletes its memory entirely.",
+      "description": "Replaces a memory bank's contents. Prefer editing the bank directly in its settings dialog, which shows the current content ready to edit; this service is for automations. Entries are separated by the section marker and the character cap is enforced; deleting a bank deletes its memory.",
       "fields": {
-        "entity": {
-          "name": "Memory bank",
-          "description": "The memory bank's entity."
-        },
         "content": {
           "name": "Contents",
           "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (§); empty lines and control characters are dropped."
+        },
+        "bank": {
+          "name": "Memory bank",
+          "description": "One of the existing memory banks."
         }
       }
     }

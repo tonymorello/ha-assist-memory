@@ -11,7 +11,12 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.helpers.selector import EntitySelector, EntitySelectorConfig
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+)
 
 from homeassistant.config_entries import (
     ConfigFlow,
@@ -27,10 +32,12 @@ from .const import (
     CONF_AGENT_ENTITY_ID,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
+    CONTENT_FIELD,
     DEFAULT_MAX_CHARS,
     DOMAIN,
     SUBENTRY_TYPE_BANK,
 )
+from .store import _normalize_human
 
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
 
@@ -75,6 +82,8 @@ class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
 class MemoryBankSubentryFlow(ConfigSubentryFlow):
     """Add or re-bind one memory bank."""
 
+    _rebind: tuple[str, str]
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
@@ -99,7 +108,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Re-bind a bank (title and content stay put)."""
+        """Re-bind a bank, then edit its memory with the current content."""
         subentry = self._get_reconfigure_subentry()
         if user_input is None:
             return self.async_show_form(
@@ -119,13 +128,36 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 data_schema=_BANK_SCHEMA,
                 errors={"base": result},
             )
-        bound_id, entity_id = result
+        self._rebind = result
+        return await self.async_step_memory()
+
+    async def async_step_memory(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Edit the bank's memory, prefilled with its current content."""
+        subentry = self._get_reconfigure_subentry()
+        schema = vol.Schema(
+            {
+                vol.Optional("content"): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                )
+            }
+        )
+        if user_input is None:
+            return self.async_show_form(
+                step_id="memory",
+                data_schema=self.add_suggested_values_to_schema(
+                    schema, {"content": subentry.data.get(CONTENT_FIELD, "")}
+                ),
+            )
+        bound_id, entity_id = self._rebind
         return self.async_update_entry(
             subentry,
             data={
                 **subentry.data,
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
+                CONTENT_FIELD: _normalize_human(user_input.get("content", "")),
             },
         )
 

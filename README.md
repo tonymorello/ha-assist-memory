@@ -74,16 +74,18 @@ entity identity get no memory.
   full `content` ride as attributes. Entities refresh on every mutation and
   disappear with the bank. State changes fire ordinary `state_changed`
   events, so automations can react to memory edits
-- **Services**: `ha_assist_memory.set` replaces a bank's contents — the human
-  edit path, since HA entity *states* are hard-capped at 255 characters and
-  can't hold a memory. It targets the bank **entity** through a picker
-  filtered to this integration; the current content is visible in the
-  entity's `content` attribute, so editing means copy, modify, submit. (There
-  is deliberately no `clear` service: deleting a bank deletes its memory.)
-  Human input is normalized: one fact per line (no need to type the `§`
-  marker), or use `§` explicitly; empty lines and control characters are
-  dropped. The same atomic write and cap apply as to the agent's tools.
-  `set` is destructive — core backups are the recovery surface.
+- **Editing**: the bank's settings dialog (gear → Edit) opens a two-step flow —
+  re-bind the agent, then edit the memory **prefilled with its current
+  content**. Config-flow forms can prefill; service dialogs structurally
+  cannot (schemas are static), so the human edit path lives here.
+- **Services**: `ha_assist_memory.set` replaces a bank's contents — the
+  automation path. It offers a dropdown of the existing banks (kept live by
+  re-registering when banks change) and a multiline content field. Human
+  input is normalized: one fact per line (no need to type the `§` marker),
+  or use `§` explicitly; empty lines and control characters are dropped. The
+  same atomic write and cap apply as to the agent's tools. (No `clear`
+  service: deleting a bank deletes its memory.) `set` is destructive — core
+  backups are the recovery surface.
 
 ## Notes
 
