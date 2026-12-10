@@ -14,6 +14,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
@@ -40,6 +41,39 @@ async def async_setup_entry(
     base = manager.base_dir
 
     entities: dict[str, MemoryScopeSensor] = {}
+
+    def existing_scopes() -> set[str]:
+        if not base.exists():
+            return set()
+        return {
+            candidate.name
+            for candidate in base.iterdir()
+            if candidate.is_dir() and (candidate / MEMORY_FILENAME).exists()
+        }
+
+    scopes = existing_scopes()
+
+    # Sensors mirror scope directories exactly: drop entities (and their
+    # service devices) left behind by renamed or removed scopes.
+    ent_reg = er.async_get(hass)
+    for ent in list(ent_reg.entities.values()):
+        if ent.config_entry_id != entry.entry_id or ent.platform != DOMAIN:
+            continue
+        if not ent.unique_id or not ent.unique_id.startswith(
+            f"{entry.entry_id}-"
+        ):
+            continue
+        scope = ent.unique_id[len(entry.entry_id) + 1 :]
+        if scope not in scopes:
+            device_id = ent.device_id
+            ent_reg.async_remove(ent.entity_id)
+            if device_id:
+                dev_reg = dr.async_get(hass)
+                device = dev_reg.async_get(device_id)
+                if device and not any(
+                    e.device_id == device_id for e in ent_reg.entities.values()
+                ):
+                    dev_reg.async_remove_device(device_id)
 
     def add_scope(scope: str) -> None:
         if scope in entities:
@@ -74,6 +108,7 @@ class MemoryScopeSensor(SensorEntity):
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_icon = "mdi:brain"
+    _attr_has_entity_name = True
 
     def __init__(
         self, hass: HomeAssistant, manager, entry_id: str, scope: str
@@ -81,7 +116,9 @@ class MemoryScopeSensor(SensorEntity):
         self._hass = hass
         self._manager = manager
         self._scope = scope
-        self._attr_name = f"{scope} memory usage"
+        # Device carries the scope; entity name stays generic so the
+        # friendly name reads "Assist Memory (janet) Memory usage".
+        self._attr_name = "Memory usage"
         self._attr_unique_id = f"{entry_id}-{scope}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, scope)},
