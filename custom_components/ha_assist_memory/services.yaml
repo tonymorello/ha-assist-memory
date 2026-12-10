@@ -6,10 +6,11 @@
 list:
   name: List memory entries
   description: >-
-    Reports a memory bank's entries — their ids, text, and timestamps — and
-    how much of the bank's character cap is in use. Read this before naming an
-    id in edit or delete. It reads every type, so this is also how a knowledge
-    bank is reviewed: its entries are never in a prompt.
+    Reports a memory bank's entries — their ids, text, and timestamps — along
+    with entry_count (how many entries there are) and used_chars/max_chars (how
+    much of the bank's character cap they take). Read this before naming an id in
+    edit or delete. It reads every type, so this is also how a knowledge bank is
+    reviewed: its entries are never in a prompt.
   fields:
     memory_bank_id:
       name: Memory bank
@@ -21,9 +22,10 @@ search:
   name: Search memory
   description: >-
     Finds memory entries whose text contains the words of the query, best
-    match first, and returns their ids so they can be edited or deleted. Words
-    are matched case-insensitively; an entry matching more words ranks higher.
-    Leave the bank empty to search every bank. Knowledge banks are never shown
+    match first, and returns their ids so they can be edited or deleted, with
+    match_count reporting how many were found. Words are matched
+    case-insensitively; an entry matching more words ranks higher. Leave the bank
+    empty to search every bank. Knowledge banks are never shown
     in a prompt, so this is how they are read — but search covers every type,
     because a bank's type decides what is injected, not what exists.
   fields:

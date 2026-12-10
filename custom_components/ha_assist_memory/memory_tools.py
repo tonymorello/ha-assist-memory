@@ -33,6 +33,7 @@ from homeassistant.helpers import llm
 
 from .const import DOMAIN, ENTRY_ID, ENTRY_TEXT, ENTRY_UPDATED
 from .store import (
+    count_phrase,
     NO_BANK_MESSAGE,
     MemoryStore,
     MemoryStoreError,
@@ -89,9 +90,13 @@ class _MemoryTool(llm.Tool):
 
     @staticmethod
     def _usage(store: MemoryStore) -> str:
+        """Both numbers, named: how many entries the bank holds and how much of
+        its space they take. Reported as `86/5000 characters`, an entry count
+        beside it reads like a character count — Janet reported "1 of 5000
+        characters used" from exactly that."""
         return (
-            f"{store.used()}/{store.max_chars} characters used "
-            f"in '{store.title}'."
+            f"'{store.title}': {count_phrase(len(store.entries()))}, "
+            f"{store.used()} of {store.max_chars} characters used."
         )
 
 
@@ -220,7 +225,8 @@ class MemorySearchTool(_MemoryTool):
         "with their ids. Knowledge banks are not shown in your prompt, so this "
         "is how you read them; search every bank by leaving bank empty. Results "
         "are ranked by how many of your words they contain and capped at a few "
-        "entries — refine the query rather than asking for more."
+        "entries — refine the query rather than asking for more. match_count "
+        "is the number of entries found, not a character count."
     )
     parameters = vol.Schema(
         {
@@ -252,7 +258,7 @@ class MemorySearchTool(_MemoryTool):
             return llm.ToolResult(
                 data={
                     "result": "searched",
-                    "count": 0,
+                    "match_count": 0,
                     "entries": [],
                     "message": (
                         f"No memory entry matched "
@@ -264,7 +270,7 @@ class MemorySearchTool(_MemoryTool):
         return llm.ToolResult(
             data={
                 "result": "searched",
-                "count": len(found),
+                "match_count": len(found),
                 "entries": found,
             }
         )
@@ -278,7 +284,9 @@ class MemoryListTool(_MemoryTool):
         "List every entry in one of your memory banks, or in all of them, with "
         "their ids. A knowledge bank is not shown in your prompt, so this is "
         "how you review what is in it before consolidating or moving things "
-        "out. Read-only."
+        "out. Read-only. entry_count is the number of entries; character usage "
+        "is a separate number, reported per bank in usage as "
+        "'<bank>': N entries, X of Y characters used."
     )
     parameters = vol.Schema({vol.Optional("bank"): vol.All(str, vol.Length(min=1))})
     annotations = llm.ToolAnnotations(
@@ -318,7 +326,7 @@ class MemoryListTool(_MemoryTool):
         return llm.ToolResult(
             data={
                 "result": "listed",
-                "count": len(entries),
+                "entry_count": len(entries),
                 "usage": " ".join(self._usage(store) for store in stores),
                 "entries": entries,
             }

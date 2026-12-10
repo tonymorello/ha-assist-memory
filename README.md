@@ -136,7 +136,10 @@ which subject a fact belongs to is a silent mistake.
 - **Services** mirror the agent's tools, so a person and an assistant address
   the same entries the same way:
   - `list(memory_bank_id)` — the bank's entries with their ids, text and
-    timestamps, plus usage against the cap. This is how you read an id.
+    timestamps, plus `entry_count` and `used_chars`/`max_chars`. The two
+    numbers are counted and named separately: an entry count sitting beside a
+    character cap reads, to a model, like a character count. This is how you
+    read an id.
   - `search(query, memory_bank_id?)` — the same keyword search the agent has,
     across every bank or one named bank, returning ids and their banks.
   - `move(memory_bank_id, memory_id, target_memory_bank_id)` — relocate an

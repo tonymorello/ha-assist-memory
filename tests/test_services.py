@@ -83,6 +83,9 @@ async def test_list_reports_the_bank_and_its_entries(manager):
     response = await manager.handle_list(call(memory_bank_id="b1"))
 
     assert response["bank"] == "janet"
+    # Entries and characters are counted separately and named separately: a bare
+    # number next to a character cap invites the wrong reading.
+    assert response["entry_count"] == 2
     assert response["max_chars"] == 5000
     assert response["used_chars"] == store.used()
     assert [entry["text"] for entry in response["entries"]] == [
@@ -100,6 +103,7 @@ async def test_list_reports_the_bank_and_its_entries(manager):
 async def test_list_of_an_empty_bank_reports_no_entries(manager):
     response = await manager.handle_list(call(memory_bank_id="b2"))
     assert response["entries"] == []
+    assert response["entry_count"] == 0
     assert response["used_chars"] == 0
 
 
@@ -229,7 +233,9 @@ async def test_search_finds_across_banks_and_names_the_bank_and_id(manager):
     response = await manager.handle_search(call(query="garage door code"))
 
     assert response["query"] == "garage door code"
-    assert response["count"] == 1
+    # Named as matches: a bare "count" next to character usage is what made an
+    # agent report "1 of 5000 characters used" for a single entry.
+    assert response["match_count"] == 1
     found = response["entries"][0]
     assert found["id"] == code["id"]
     assert found["bank"] == "household"
@@ -268,7 +274,7 @@ async def test_search_ranks_best_match_first_and_stops_at_a_few(manager):
 
     response = await manager.handle_search(call(query="paper mill printer"))
     assert [e["matches"] for e in response["entries"]] == [3, 3, 2, 1]
-    assert response["count"] == len(response["entries"]) <= SEARCH_RESULT_LIMIT
+    assert response["match_count"] == len(response["entries"]) <= SEARCH_RESULT_LIMIT
     # Storage order breaks ties, so the answer is stable, not arbitrary.
     assert response["entries"][0]["text"] == "printer paper mill"
 
@@ -282,13 +288,13 @@ async def test_search_is_case_insensitive_and_ignores_punctuation(manager):
         assert [e["id"] for e in response["entries"]] == [entry["id"]]
 
     # Single letters are noise, so they find nothing rather than everything.
-    assert (await manager.handle_search(call(query="a b")))["count"] == 0
+    assert (await manager.handle_search(call(query="a b")))["match_count"] == 0
 
 
 async def test_search_says_so_when_nothing_matches(manager):
     await manager.store_for_bank("b1").async_add("The wake word is Janet")
     response = await manager.handle_search(call(query="subwoofer"))
-    assert response["count"] == 0
+    assert response["match_count"] == 0
     assert response["entries"] == []
 
 

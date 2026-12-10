@@ -17,6 +17,7 @@ from homeassistant.helpers import llm
 
 from .const import BANK_TYPE_KNOWLEDGE
 from .memory_tools import memory_tools
+from .store import count_phrase
 
 _PROMPT_HEADER = (
     "# Long-term memory\n\n"
@@ -77,12 +78,6 @@ def described(store, *, inline: bool = False) -> str:
         return ""
     template = _DESCRIBED_LINE if inline else _DESCRIBED_SECTION
     return template.format(description=store.description)
-
-
-def count_phrase(count: int) -> str:
-    """'3 entries' / '1 entry' — an agent reads this to decide if a search is
-    worth trying, and a wrong plural is a small lie about the same thing."""
-    return f"{count} entries" if count != 1 else "1 entry"
 
 
 def bank_section(store) -> str:

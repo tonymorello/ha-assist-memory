@@ -69,7 +69,7 @@ async def test_add_requires_a_bank_and_reports_the_new_id(
     assert result.error is False
     new_id = result.data["id"]
     assert re.fullmatch(r"[2-9a-z]{6}", new_id), new_id
-    assert result.data["usage"] == "31/100 characters used in 'janet'."
+    assert result.data["usage"] == "'janet': 1 entry, 31 of 100 characters used."
     assert stores[0].entries()[0]["text"] == "house rule: lights off after 10"
     assert stores[1].entries() == []
 
@@ -214,7 +214,7 @@ async def test_search_returns_ids_the_write_tools_accept(
         None, tool_input("memory_search", {"query": "garage door"}), llm_context
     )
     assert result.error is False
-    assert result.data["count"] == 1
+    assert result.data["match_count"] == 1
     hit = result.data["entries"][0]
     assert hit["bank"] == "janet"
     assert hit["text"] == "The garage door code is 4 8 2 1"
@@ -247,7 +247,7 @@ async def test_search_with_no_match_is_an_answer_not_an_error(
         None, tool_input("memory_search", {"query": "subwoofer"}), llm_context
     )
     assert result.error is False
-    assert result.data["count"] == 0
+    assert result.data["match_count"] == 0
     assert "No memory entry matched" in result.data["message"]
 
 
@@ -300,8 +300,12 @@ async def test_list_returns_every_entry_of_one_bank(tools, tool_input, llm_conte
         None, tool_input("memory_list", {"bank": "janet"}), llm_context
     )
     assert result.error is False
-    assert result.data["count"] == 2
-    assert "'janet'" in result.data["usage"]
+    assert result.data["entry_count"] == 2
+    # Both numbers, named: entry_count is entries, usage is characters. A bare
+    # count beside "86/5000 characters used" is how Janet reported "1 of 5000
+    # characters" for a single entry.
+    assert result.data["usage"].startswith("'janet': 2 entries, ")
+    assert result.data["usage"].endswith(" of 100 characters used.")
     assert [entry["bank"] for entry in result.data["entries"]] == ["janet", "janet"]
     assert [entry["id"] for entry in result.data["entries"]] == [first["id"], second["id"]]
     assert [entry["text"] for entry in result.data["entries"]] == [
@@ -323,7 +327,7 @@ async def test_list_without_a_bank_covers_all_of_them(
         "janet",
         "household",
     ]
-    assert result.data["count"] == 2
+    assert result.data["entry_count"] == 2
 
 
 async def test_list_is_read_only(tools):
@@ -406,3 +410,18 @@ async def test_move_respects_the_destination_and_leaves_the_source_whole(
     # The fact stays where it was: a failed move is not a lost fact.
     assert stores[0].entries()[0]["id"] == written["id"]
     assert len(stores[1].entries()) == 1
+
+
+async def test_listing_an_empty_bank_counts_entries_not_characters(
+    tools, tool_input, llm_context, stores
+):
+    """An empty bank must read as empty, not as "0 of 5000 characters used" with
+    a lone number next to it: Janet reported a one-entry bank as "1 of 5000
+    characters used" because the entry count and the character count were both
+    bare numbers."""
+    result = await tool(tools, "memory_list").async_call(
+        None, tool_input("memory_list", {"bank": "household"}), llm_context
+    )
+    assert result.error is False
+    assert result.data["entry_count"] == 0
+    assert result.data["usage"] == "'household': 0 entries, 0 of 100 characters used."

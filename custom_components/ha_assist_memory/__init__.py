@@ -216,7 +216,9 @@ class MemoryManager:
             stores = self.bank_stores()
         query = call.data[CONF_QUERY]
         found = search_stores(stores, query)
-        return {"query": query, "count": len(found), "entries": found}
+        # Named as matches: a bare "count" beside character usage is how an
+        # agent reported "1 of 5000 characters used" for one entry.
+        return {"query": query, "match_count": len(found), "entries": found}
 
     def _target(self, call: ServiceCall) -> MemoryStore:
         """The named bank, with nothing else inferred."""
@@ -258,6 +260,7 @@ class MemoryManager:
         store = self._target(call)
         return {
             "bank": store.title,
+            "entry_count": len(store.entries()),
             "used_chars": store.used(),
             "max_chars": store.max_chars,
             "entries": [

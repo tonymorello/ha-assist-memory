@@ -52,6 +52,12 @@ from .const import (
 )
 
 
+def count_phrase(count: int) -> str:
+    '''"3 entries" / "1 entry". An agent reads this to decide whether a search
+    is worth trying, and a wrong plural is a small lie about the same fact.'''
+    return f"{count} entries" if count != 1 else "1 entry"
+
+
 class MemoryStoreError(Exception):
     """Raised when a memory operation cannot be performed."""
 
