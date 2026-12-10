@@ -77,14 +77,16 @@ one; providers that don't pass an entity identity get no memory.
   removed again if the scope's directory disappears. State changes fire
   ordinary `state_changed` events, so automations can react to memory edits
   (e.g. notify when Janet's memory passes 80%).
-- **Services**: `ha_assist_memory.clear` empties one scope's file, and
-  `ha_assist_memory.set` replaces it — that's the human edit path, since HA
-  entity *states* are hard-capped at 255 characters and can't hold a memory
-  file (attributes can, but are read-only). Human input is normalized: one
-  fact per line (no need to type the `§` marker), or use `§` explicitly;
-  empty lines and control characters are dropped. Both services go through
-  the same atomic write and cap as the agent's tools. `set` is destructive —
-  the file itself is your backup surface.
+- **Services**: `ha_assist_memory.clear` empties a memory bank, and
+  `ha_assist_memory.set` replaces its contents — that's the human edit path,
+  since HA entity *states* are hard-capped at 255 characters and can't hold a
+  memory file (attributes can, but are read-only). Both services target a
+  bank through a dropdown of your banks (kept current as banks change), not
+  a typed folder name. Human input is normalized: one fact per line (no need
+  to type the `§` marker), or use `§` explicitly; empty lines and control
+  characters are dropped. Both services go through the same atomic write and
+  cap as the agent's tools. `set` is destructive — the file itself is your
+  backup surface.
 
 ## Notes
 

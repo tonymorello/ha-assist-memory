@@ -219,3 +219,33 @@ async def test_shared_folder_survives_other_bank(manager, tmp_path):
     manager._entry.subentries.pop("b1")
     await manager.sync_bank_deletions()
     assert (tmp_path / "memory" / "janet").is_dir()
+
+
+async def test_bank_options_lists_banks(entry):
+    from ha_assist_memory import bank_options
+
+    opts = {o["value"]: o["label"] for o in bank_options(entry)}
+    assert opts == {"b1": "janet", "b2": "sylph"}
+
+
+async def test_clear_service_targets_bank_by_id(manager):
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("x")
+    await manager.handle_clear(SimpleNamespace(data={"bank": "b1"}))
+    assert await store.async_read() == ""
+
+
+async def test_set_service_targets_bank_by_id(manager):
+    await manager.handle_set(
+        SimpleNamespace(data={"bank": "b2", "content": "one fact\nsecond fact"})
+    )
+    store = manager.store_for_call("conversation.sylph_agent")
+    content = await store.async_read()
+    assert "one fact" in content and "second fact" in content
+
+
+async def test_service_rejects_unknown_bank(manager):
+    from homeassistant.core import ServiceValidationError
+
+    with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
+        await manager.handle_clear(SimpleNamespace(data={"bank": "nope"}))

@@ -22,10 +22,18 @@ import shutil
 from pathlib import Path
 from typing import Callable
 
+import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
 from homeassistant.helpers import entity_registry as er, llm
+from homeassistant.helpers.selector import (
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    TextSelector,
+    TextSelectorConfig,
+)
 
 from .const import (
     CONF_BOUND_ID,
@@ -154,6 +162,27 @@ class MemoryManager:
         scope = bank.data.get(CONF_STORAGE_KEY) or "unnamed"
         return self.store_for_scope(scope, self.max_chars())
 
+    def bank_scope(self, subentry_id: str) -> str:
+        """Storage folder for a service-selected memory bank."""
+        subentry = self._entry.subentries.get(subentry_id)
+        if subentry is None or subentry.subentry_type != SUBENTRY_TYPE_BANK:
+            raise ServiceValidationError("Unknown memory bank")
+        scope = subentry.data.get(CONF_STORAGE_KEY)
+        if not scope:
+            raise ServiceValidationError("This memory bank has no storage folder")
+        return scope
+
+    async def handle_clear(self, call: ServiceCall) -> None:
+        await self.async_clear(self.bank_scope(call.data["bank"]))
+
+    async def handle_set(self, call: ServiceCall) -> None:
+        try:
+            await self.async_set(
+                self.bank_scope(call.data["bank"]), call.data["content"]
+            )
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+
     async def async_clear(self, scope: str) -> None:
         """Empty one scope's memory file (service handler)."""
         store = self.store_for_scope(scope, self.max_chars())
@@ -163,6 +192,15 @@ class MemoryManager:
         """Replace one scope's memory contents (service handler)."""
         store = self.store_for_scope(scope, self.max_chars())
         await store.async_set(content)
+
+
+def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
+    """Service dropdown entries: one per memory bank, labeled by title."""
+    return [
+        SelectOptionDict(label=subentry.title, value=subentry_id)
+        for subentry_id, subentry in entry.subentries.items()
+        if subentry.subentry_type == SUBENTRY_TYPE_BANK
+    ]
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -188,20 +226,37 @@ async def async_setup_entry(
         hass: HomeAssistant, config_entry: ConfigEntry
     ) -> None:
         await manager.sync_bank_deletions()
+        register_services()
 
     entry.async_on_unload(entry.add_update_listener(async_on_entry_update))
 
-    async def handle_clear(call: ServiceCall) -> None:
-        await manager.async_clear(call.data["scope"])
+    # Services target memory banks by name; re-register whenever banks
+    # change so the dropdown stays current (additions, renames, removals).
+    def register_services() -> None:
+        bank_selector = SelectSelector(
+            SelectSelectorConfig(options=bank_options(entry))
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_CLEAR,
+            manager.handle_clear,
+            vol.Schema({vol.Required("bank"): bank_selector}),
+        )
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SET,
+            manager.handle_set,
+            vol.Schema(
+                {
+                    vol.Required("bank"): bank_selector,
+                    vol.Required("content"): TextSelector(
+                        TextSelectorConfig(multiline=True)
+                    ),
+                }
+            ),
+        )
 
-    async def handle_set(call: ServiceCall) -> None:
-        try:
-            await manager.async_set(call.data["scope"], call.data["content"])
-        except MemoryStoreError as err:
-            raise ServiceValidationError(str(err)) from err
-
-    hass.services.async_register(DOMAIN, SERVICE_CLEAR, handle_clear)
-    hass.services.async_register(DOMAIN, SERVICE_SET, handle_set)
+    register_services()
     entry.async_on_unload(
         lambda: hass.services.async_unregister(DOMAIN, SERVICE_CLEAR)
     )

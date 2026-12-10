@@ -43,22 +43,22 @@
   },
   "services": {
     "clear": {
-      "name": "Clear memory scope",
-      "description": "Empties one agent's memory file. This cannot be undone.",
+      "name": "Clear memory bank",
+      "description": "Empties a memory bank. This cannot be undone.",
       "fields": {
-        "scope": {
-          "name": "Scope",
-          "description": "Name of the memory scope (the directory under the memory folder, e.g. the agent name)."
+        "bank": {
+          "name": "Memory bank",
+          "description": "The memory bank to clear."
         }
       }
     },
     "set": {
       "name": "Set memory contents",
-      "description": "Replaces one scope's memory contents with the given text. Entries are separated by the section marker; the character cap is enforced.",
+      "description": "Replaces a memory bank's contents with the given text. Entries are separated by the section marker; the character cap is enforced.",
       "fields": {
-        "scope": {
-          "name": "Scope",
-          "description": "Name of the memory scope (e.g. the agent name)."
+        "bank": {
+          "name": "Memory bank",
+          "description": "The memory bank to overwrite."
         },
         "content": {
           "name": "Contents",
