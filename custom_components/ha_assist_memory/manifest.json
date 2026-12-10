@@ -6,8 +6,8 @@
   "config_flow": true,
   "documentation": "https://github.com/tmorello/ha-assist-memory",
   "iot_class": "calculated",
-  "min_ha_version": "2025.2.0",
+  "min_ha_version": "2026.12.0",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.4.0"
+  "version": "0.5.0"
 }

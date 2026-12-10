@@ -2,13 +2,20 @@
 
 import pytest
 
-from conftest import make_bank
+from conftest import FakeEntry, make_bank
 from ha_assist_memory.const import (
+    CONF_MAX_CHARS,
     CONTENT_FIELD,
+    DEFAULT_MAX_CHARS,
     ENTRY_SEPARATOR,
     EVENT_MEMORY_UPDATED,
 )
-from ha_assist_memory.store import MemoryStore, MemoryStoreError
+from ha_assist_memory.store import (
+    MemoryStore,
+    MemoryStoreError,
+    check_cap,
+    resolve_max_chars,
+)
 
 
 async def test_read_empty(store):
@@ -143,3 +150,37 @@ async def test_add_to_deleted_bank_raises(hass_stub):
     store = MemoryStore(hass_stub, entry, "gone", lambda: 200)
     with pytest.raises(MemoryStoreError, match="no longer exists"):
         await store.async_add("into the void")
+
+
+async def test_store_cap_defaults_to_the_entry_setting(hass_stub):
+    # A store built by the manager reads its cap from the entry, so the
+    # dialog, the service, and the tools can never disagree about the limit.
+    entry = FakeEntry(
+        options={CONF_MAX_CHARS: 30}, subentries={"b1": make_bank("b1")}
+    )
+    store = MemoryStore(hass_stub, entry, "b1")
+    assert store.max_chars == 30
+    await store.async_add("y" * 29)
+    with pytest.raises(MemoryStoreError, match="Memory is full"):
+        await store.async_add("one more")
+
+
+def test_resolve_max_chars_prefers_options_then_data_then_default():
+    assert resolve_max_chars(FakeEntry()) == DEFAULT_MAX_CHARS
+    assert resolve_max_chars(FakeEntry(data={CONF_MAX_CHARS: 700})) == 700
+    assert (
+        resolve_max_chars(
+            FakeEntry(data={CONF_MAX_CHARS: 700}, options={CONF_MAX_CHARS: 900})
+        )
+        == 900
+    )
+    assert resolve_max_chars(FakeEntry(options={CONF_MAX_CHARS: "nope"})) == (
+        DEFAULT_MAX_CHARS
+    )
+
+
+def test_check_cap_is_the_shared_enforcer():
+    check_cap("fits", 10, "edit")
+    with pytest.raises(MemoryStoreError, match="Memory is full") as exc:
+        check_cap("longer than ten", 10, "edit")
+    assert "after this edit" in str(exc.value)

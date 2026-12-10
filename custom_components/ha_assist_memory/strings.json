@@ -44,7 +44,8 @@
         }
       },
       "error": {
-        "unknown_agent": "That assistant is not in the entity registry. Pick a configured conversation agent."
+        "unknown_agent": "That assistant is not in the entity registry. Pick a configured conversation agent.",
+        "memory_over_cap": "This memory is over the character cap. Shorten or merge entries so it fits — the cap is set under Assist Memory options."
       }
     }
   },

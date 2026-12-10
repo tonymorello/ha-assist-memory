@@ -1,4 +1,9 @@
-"""Memory write tools exposed to the conversation agent (opt-in)."""
+"""Memory write tools exposed to the conversation agent (opt-in).
+
+Usage guidance lives in the injected prompt (llm_api), not repeated here:
+these descriptions state only what the operation does and what its
+arguments must match.
+"""
 
 from __future__ import annotations
 
@@ -8,13 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
 from .const import DOMAIN
-from .store import MemoryStore, MemoryStoreError
-
-_USAGE_NOTE = (
-    "Memory is permanent and is injected into your system prompt in every "
-    "future conversation. Store only durable facts worth remembering across "
-    "conversations, as short declarative statements."
-)
+from .store import MemoryStore, MemoryStoreError, UnboundStore
 
 
 class _MemoryTool(llm.Tool):
@@ -22,7 +21,7 @@ class _MemoryTool(llm.Tool):
 
     integration = DOMAIN
 
-    def __init__(self, store: MemoryStore) -> None:
+    def __init__(self, store: MemoryStore | UnboundStore) -> None:
         self._store = store
 
     async def _call(self, operation) -> llm.ToolResult:
@@ -42,9 +41,7 @@ class MemoryAddTool(_MemoryTool):
     """Append a new durable fact to long-term memory."""
 
     name = "memory_add"
-    description = (
-        "Add a new durable fact to your long-term memory. " + _USAGE_NOTE
-    )
+    description = "Add a new durable fact to your long-term memory."
     parameters = vol.Schema(
         {
             vol.Required("content"): vol.All(str, vol.Length(min=1)),
@@ -72,8 +69,7 @@ class MemoryReplaceTool(_MemoryTool):
     description = (
         "Replace an existing entry in your long-term memory. old_text must "
         "match the existing memory exactly (copy it from the memory section "
-        "of your system prompt); it must identify exactly one entry. "
-        + _USAGE_NOTE
+        "of your system prompt); it must identify exactly one entry."
     )
     parameters = vol.Schema(
         {
@@ -128,7 +124,7 @@ class MemoryRemoveTool(_MemoryTool):
         )
 
 
-def memory_tools(store: MemoryStore) -> list[llm.Tool]:
+def memory_tools(store: MemoryStore | UnboundStore) -> list[llm.Tool]:
     """All write tools for a store."""
     return [
         MemoryAddTool(store),

@@ -22,7 +22,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigSubentryFlow,
     ConfigFlowResult,
-    OptionsFlowWithConfigEntry,
+    OptionsFlow,
     SubentryFlowResult,
 )
 from homeassistant.core import callback
@@ -33,11 +33,10 @@ from .const import (
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
     CONTENT_FIELD,
-    DEFAULT_MAX_CHARS,
     DOMAIN,
     SUBENTRY_TYPE_BANK,
 )
-from .store import _normalize_human
+from .store import MemoryStoreError, _normalize_human, check_cap, resolve_max_chars
 
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
 
@@ -68,7 +67,10 @@ class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry):
-        return AssistMemoryOptionsFlow(config_entry)
+        # HA's plain OptionsFlow takes no arguments: it resolves the entry
+        # itself through the flow handler. Passing it raises TypeError, which
+        # the UI reports as "Config flow could not be loaded: 500".
+        return AssistMemoryOptionsFlow()
 
     @classmethod
     @callback
@@ -150,14 +152,27 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                     schema, {"content": subentry.data.get(CONTENT_FIELD, "")}
                 ),
             )
+        # The dialog is a write path like any other: the cap applies here too,
+        # otherwise an over-cap bank would break every later agent write.
+        candidate = _normalize_human(user_input.get("content", ""))
+        try:
+            check_cap(candidate, resolve_max_chars(self._get_entry()), "edit")
+        except MemoryStoreError:
+            return self.async_show_form(
+                step_id="memory",
+                data_schema=self.add_suggested_values_to_schema(
+                    schema, {"content": user_input.get("content", "")}
+                ),
+                errors={"base": "memory_over_cap"},
+            )
         bound_id, entity_id = self._rebind
         return self.async_update_and_abort(
-            self._get_reconfigure_entry(),
+            self._get_entry(),
             subentry,
             data_updates={
                 CONF_BOUND_ID: bound_id,
                 CONF_AGENT_ENTITY_ID: entity_id,
-                CONTENT_FIELD: _normalize_human(user_input.get("content", "")),
+                CONTENT_FIELD: candidate,
             },
         )
 
@@ -170,21 +185,17 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
         return entry.id, entity_id
 
 
-class AssistMemoryOptionsFlow(OptionsFlowWithConfigEntry):
-    """Reconfigure the character cap applied to every memory scope."""
+class AssistMemoryOptionsFlow(OptionsFlow):
+    """Reconfigure the character cap applied to every memory bank."""
 
     async def async_step_init(self, user_input=None):
         if user_input is not None:
-            return self.async_save_options(user_input)
-        current = {**self.config_entry.data, **self.config_entry.options}
+            # An options flow's data becomes the entry's options.
+            return self.async_create_entry(title="", data=user_input)
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Optional(
-                        CONF_MAX_CHARS,
-                        default=current.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS),
-                    ): _CAP_SCHEMA,
-                }
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema({vol.Optional(CONF_MAX_CHARS): _CAP_SCHEMA}),
+                {CONF_MAX_CHARS: resolve_max_chars(self.config_entry)},
             ),
         )

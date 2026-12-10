@@ -12,11 +12,73 @@ from __future__ import annotations
 
 import asyncio
 
-from .const import CONTENT_FIELD, ENTRY_SEPARATOR, EVENT_MEMORY_UPDATED
+from .const import (
+    CONF_MAX_CHARS,
+    CONTENT_FIELD,
+    DEFAULT_MAX_CHARS,
+    ENTRY_SEPARATOR,
+    EVENT_MEMORY_UPDATED,
+)
 
 
 class MemoryStoreError(Exception):
     """Raised when a memory operation cannot be performed."""
+
+
+NO_BANK_MESSAGE = (
+    "No memory bank is assigned to this agent. A human can add one under "
+    "Settings > Devices & Services > Assist Memory > Add memory bank."
+)
+
+
+class UnboundStore:
+    """The store an agent without a bank gets.
+
+    Same shape as MemoryStore, including ``max_chars``, so the write tools
+    always hold a real store rather than a partial duck type: reading yields
+    nothing and every write explains why.
+    """
+
+    bank_id = None
+    max_chars = 0
+
+    async def async_read(self) -> str:
+        return ""
+
+    async def async_set(self, content: str) -> None:
+        raise MemoryStoreError(NO_BANK_MESSAGE)
+
+    async def async_add(self, content: str) -> str:
+        raise MemoryStoreError(NO_BANK_MESSAGE)
+
+    async def async_replace(self, old_text: str, new_text: str) -> str:
+        raise MemoryStoreError(NO_BANK_MESSAGE)
+
+    async def async_remove(self, old_text: str) -> str:
+        raise MemoryStoreError(NO_BANK_MESSAGE)
+
+
+def resolve_max_chars(entry) -> int:
+    """The character cap every bank shares: entry options override entry data."""
+    data = {**entry.data, **entry.options}
+    try:
+        return int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_CHARS
+
+
+def check_cap(candidate: str, max_chars: int, operation: str) -> None:
+    """Raise unless ``candidate`` fits the cap.
+
+    The only cap enforcer: the agent's tools, the service, and the bank's
+    settings dialog all pass through here, so no write path can skip it.
+    """
+    if len(candidate) > max_chars:
+        raise MemoryStoreError(
+            f"Memory is full ({len(candidate)}/{max_chars} characters) "
+            f"after this {operation}. Consolidate in one call: remove or "
+            "shorten existing entries and include the new content together."
+        )
 
 
 def _normalize(text: str) -> str:
@@ -45,11 +107,14 @@ def _normalize_human(text: str) -> str:
 class MemoryStore:
     """The memory content of one bank subentry, with a hard character budget."""
 
-    def __init__(self, hass, entry, subentry_id, max_chars) -> None:
+    def __init__(self, hass, entry, subentry_id, max_chars=None) -> None:
         self._hass = hass
         self._entry = entry
         self._subentry_id = subentry_id
-        self._max_chars = max_chars
+        # Defaults to the entry's configured cap; callers may pass a getter.
+        self._max_chars = (
+            max_chars if max_chars is not None else lambda: resolve_max_chars(entry)
+        )
         self._lock = asyncio.Lock()
 
     @property
@@ -63,15 +128,10 @@ class MemoryStore:
         try:
             return int(value)
         except (TypeError, ValueError):
-            return 5000
+            return DEFAULT_MAX_CHARS
 
     def _check_cap(self, candidate: str, operation: str) -> None:
-        if len(candidate) > self.max_chars:
-            raise MemoryStoreError(
-                f"Memory is full ({len(candidate)}/{self.max_chars} characters) "
-                f"after this {operation}. Consolidate in one call: remove or "
-                "shorten existing entries and include the new content together."
-            )
+        check_cap(candidate, self.max_chars, operation)
 
     async def async_read(self) -> str:
         """Return the full memory contents ("" when nothing is stored)."""
@@ -88,8 +148,8 @@ class MemoryStore:
     async def async_set(self, content: str) -> None:
         """Replace the whole memory contents (human edit path)."""
         candidate = _normalize_human(content)
-        self._check_cap(candidate, "set")
         async with self._lock:
+            self._check_cap(candidate, "set")
             self._write(candidate)
 
     async def async_add(self, content: str) -> str:

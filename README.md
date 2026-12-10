@@ -44,10 +44,11 @@ entity identity get no memory.
   integration's options). Checked on the final state of every write — an
   overflowing write fails and tells the agent to consolidate in one
   operation. Nothing is ever silently truncated.
-- **Injection**: when the bank is non-empty, the agent's prompt gets the
-  contents under a framing header plus a usage line
+- **Injection**: an agent with a bank always gets a framing header. With
+  content it is followed by the entries and a usage line
   (`[Memory usage: 1240/5000 characters]`) so a crowded memory is visible and
-  actionable.
+  actionable; an empty bank is introduced as empty, so the tools never arrive
+  without context. An agent with no bank gets no prompt at all.
 - **Tools** (available whenever memory is selected):
   - `memory_add(content)` — append a durable fact.
   - `memory_replace(old_text, new_text)` — exact-match replacement of one entry.
@@ -57,7 +58,9 @@ entity identity get no memory.
 ## Setup
 
 1. Install (copy `custom_components/ha_assist_memory` into your Home
-   Assistant config directory), restart.
+   Assistant config directory), restart. Home Assistant 2026.12 or newer:
+   agent identity comes from `llm_context.agent_id`, and banks are config
+   subentries.
 2. Add the **Assist Memory** integration — one entry.
 3. Click **Add memory bank**: name it and pick the assistant it belongs to.
 4. In that assistant's configuration, select **Memory Management** in the

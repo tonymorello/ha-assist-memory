@@ -9,10 +9,11 @@ name-based resolution is involved anywhere.
 The memory content itself lives IN the bank subentry: HA's config storage
 is the record, part of the core config and of core backups. No flat files.
 
-At each turn the conversation entity is looked up in the entity registry;
-its id selects the bank, whose content is injected into the agent's system
-prompt and mutated through the write tools. Agents with no bank assigned are
-memoryless; agents that don't select the API are untouched.
+At each turn the calling agent is identified by its conversation entity
+(core fills ``llm_context.agent_id``), looked up in the entity registry, and
+its registry id selects the bank, whose content is injected into the agent's
+system prompt and mutated through the write tools. Agents with no bank
+assigned are memoryless; agents that don't select the API are untouched.
 
 Every bank is an entity showing usage of its character cap; the ``set``
 service offers the banks in a dropdown, and the bank settings dialog edits
@@ -21,8 +22,6 @@ its memory prefilled with the current content.
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
 from typing import Callable
 
 import voluptuous as vol
@@ -40,18 +39,13 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_BOUND_ID,
-    CONF_MAX_CHARS,
-    CONF_STORAGE_KEY,
     CONTENT_FIELD,
-    DEFAULT_MAX_CHARS,
     DOMAIN,
-    MEMORY_DIR_NAME,
-    MEMORY_FILENAME,
     SERVICE_SET,
     SUBENTRY_TYPE_BANK,
 )
 from .llm_api import MemoryAPI
-from .store import MemoryStore, MemoryStoreError
+from .store import MemoryStore, MemoryStoreError, resolve_max_chars
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -59,18 +53,28 @@ PLATFORMS = ["sensor"]
 
 
 class MemoryManager:
-    """Maps incoming calls to memory banks and serves their stores."""
+    """Maps incoming calls to memory banks and serves their stores.
+
+    A bank is bound to an agent by its **entity-registry id**, never by the
+    entity id: entity ids change on renames and re-integrations, registry ids
+    never do. The caller is identified by ``llm_context.agent_id``, which core
+    fills with the conversation agent entity handling the request regardless of
+    which integration provides it; ``llm_context.platform`` is used only as a
+    fallback for providers that pass their identity there instead (our
+    local_openai_compatible fork).
+
+    Each bank has ONE store, created on first use and reused, so the store's
+    lock actually serialises concurrent writes to that bank.
+    """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self._hass = hass
         self._entry = entry
+        self._stores: dict[str, MemoryStore] = {}
 
     def max_chars(self) -> int:
-        data = {**self._entry.data, **self._entry.options}
-        try:
-            return int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
-        except (TypeError, ValueError):
-            return DEFAULT_MAX_CHARS
+        """The configured character cap for every bank."""
+        return resolve_max_chars(self._entry)
 
     def content_of(self, subentry_id: str) -> str:
         """Current memory content of a bank (for its entity)."""
@@ -80,23 +84,38 @@ class MemoryManager:
         return subentry.data.get(CONTENT_FIELD, "")
 
     def _registry_entry(self, entity_id: str):
-        """Entity registry entry for an id, or None (stub hass in tests)."""
+        """Entity registry entry for an id, or None.
+
+        Only the failure a stub hass produces during tests is absorbed: a real
+        registry error must propagate instead of quietly making an agent
+        memoryless.
+        """
         try:
             return er.async_get(self._hass).async_get(entity_id)
-        except Exception:  # pragma: no cover - stub hass in tests
+        except (AttributeError, KeyError):  # pragma: no cover - stub hass
             return None
 
-    def bank_for_call(self, platform: str | None) -> ConfigSubentry | None:
-        """The bank assigned to the calling agent, matched by registry id.
+    @staticmethod
+    def caller_identity(llm_context: llm.LLMContext) -> str | None:
+        """The conversation agent entity making this call, or None.
 
-        ``platform`` carries the conversation entity id when the provider
-        passes its identity (our local_openai_compatible fork does).
-        Renaming the agent changes its entity id, never its registry id,
-        so the bank follows it regardless.
+        ``agent_id`` is the field core fills for every request (from HA
+        2026.12), so a bank follows its agent across conversation
+        integrations. Older builds carry only ``platform``, which is the
+        integration domain in core and the entity id in our
+        local_openai_compatible fork, so it serves as a fallback.
         """
-        if not platform or not platform.startswith("conversation."):
+        agent_id = getattr(llm_context, "agent_id", None)
+        if agent_id:
+            return agent_id
+        platform = llm_context.platform or ""
+        return platform if platform.startswith("conversation.") else None
+
+    def bank_for_call(self, call_agent_id: str | None) -> ConfigSubentry | None:
+        """The bank assigned to a conversation agent entity, by registry id."""
+        if not call_agent_id:
             return None
-        reg_entry = self._registry_entry(platform)
+        reg_entry = self._registry_entry(call_agent_id)
         if reg_entry is None:
             return None
         for subentry in self._entry.subentries.values():
@@ -107,23 +126,37 @@ class MemoryManager:
                 return subentry
         return None
 
-    def store_for_call(self, platform: str | None) -> MemoryStore | None:
+    def store_for_call(self, call_agent_id: str | None) -> MemoryStore | None:
         """The calling agent's bank store, or None when no bank matches."""
-        bank = self.bank_for_call(platform)
+        bank = self.bank_for_call(call_agent_id)
         if bank is None:
             return None
-        return MemoryStore(
-            self._hass, self._entry, bank.subentry_id, self.max_chars
-        )
+        return self._store_for(bank)
+
+    def store_for_context(self, llm_context: llm.LLMContext) -> MemoryStore | None:
+        """The calling agent's store, resolved from the LLM context."""
+        return self.store_for_call(self.caller_identity(llm_context))
+
+    def _store_for(self, subentry: ConfigSubentry) -> MemoryStore:
+        """One store per bank, reused so its lock serialises that bank's writes."""
+        store = self._stores.get(subentry.subentry_id)
+        if store is None:
+            store = MemoryStore(self._hass, self._entry, subentry.subentry_id)
+            self._stores[subentry.subentry_id] = store
+        return store
+
+    def prune_stores(self) -> None:
+        """Drop cached stores of banks that no longer exist."""
+        for subentry_id in list(self._stores):
+            if subentry_id not in self._entry.subentries:
+                self._stores.pop(subentry_id)
 
     def store_for_bank(self, subentry_id: str) -> MemoryStore:
         """The store behind a service-selected memory bank."""
         subentry = self._entry.subentries.get(subentry_id)
         if subentry is None or subentry.subentry_type != SUBENTRY_TYPE_BANK:
-            raise ServiceValidationError("Unknown memory bank")
-        return MemoryStore(
-            self._hass, self._entry, subentry.subentry_id, self.max_chars
-        )
+            raise ServiceValidationError(f"Unknown memory bank '{subentry_id}'.")
+        return self._store_for(subentry)
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
@@ -162,41 +195,6 @@ def register_services(hass: HomeAssistant, entry: ConfigEntry, manager: MemoryMa
     )
 
 
-async def migrate_legacy_files(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """One-time import: folder memory (pre-HA-storage design) into banks.
-
-    Banks created before content-in-subentry carry a ``storage_key``. If a
-    matching folder under ``<config>/memory`` exists, its MEMORY.md is
-    imported into the subentry, the folder is removed, and the
-    ``storage_key`` is dropped from the bank data.
-    """
-    base = Path(hass.config.config_dir) / MEMORY_DIR_NAME
-
-    for subentry in list(entry.subentries.values()):
-        if subentry.subentry_type != SUBENTRY_TYPE_BANK:
-            continue
-        key = subentry.data.get(CONF_STORAGE_KEY)
-        if not key:
-            continue
-        folder = base / key
-
-        def _read_and_remove() -> str:
-            path = folder / MEMORY_FILENAME
-            try:
-                text = path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                text = ""
-            if folder.is_dir():
-                shutil.rmtree(folder, ignore_errors=True)
-            return text
-
-        text = await hass.async_add_executor_job(_read_and_remove)
-        data = {k: v for k, v in subentry.data.items() if k != CONF_STORAGE_KEY}
-        if text and not data.get(CONTENT_FIELD):
-            data[CONTENT_FIELD] = text
-        hass.config_entries.async_update_subentry(entry, subentry, data=data)
-
-
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the integration (config entries only)."""
     hass.data.setdefault(DOMAIN, {})
@@ -206,11 +204,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> bool:
-    """Import any folder memory, register the API, sensors, and services."""
-    await migrate_legacy_files(hass, entry)
-
+    """Register the API, sensors, and services for this entry."""
     manager = MemoryManager(hass, entry)
-    api = MemoryAPI(hass, manager, entry)
+    api = MemoryAPI(hass, manager)
     unregister: Callable[[], None] = llm.async_register_api(hass, api)
     entry.async_on_unload(unregister)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
@@ -226,6 +222,7 @@ async def async_setup_entry(
 
     async def on_entry_change(hass: HomeAssistant, entry: ConfigEntry) -> None:
         nonlocal signature
+        manager.prune_stores()
         current = tuple(
             (o["value"], o["label"]) for o in bank_options(entry)
         )

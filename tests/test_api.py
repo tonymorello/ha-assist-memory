@@ -1,6 +1,7 @@
 """Tests for the Memory Management API (banks bound by registry id,
 content stored in the subentry itself)."""
 
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,7 @@ from ha_assist_memory.const import (
     CONTENT_FIELD,
 )
 from ha_assist_memory.llm_api import MemoryAPI
-from ha_assist_memory.store import MemoryStoreError
+from ha_assist_memory.store import MemoryStoreError, UnboundStore
 
 from homeassistant.helpers import llm
 
@@ -50,18 +51,29 @@ def manager(hass_stub, entry):
 
 
 @pytest.fixture
-def api(hass_stub, manager, entry):
-    return MemoryAPI(hass_stub, manager, entry)
+def api(hass_stub, manager):
+    return MemoryAPI(hass_stub, manager)
 
 
-def llm_context(platform="conversation.janet_conversation_agent"):
-    return llm.LLMContext(
-        platform=platform,
-        context=None,
-        language="en",
-        assistant="conversation",
-        device_id=None,
-    )
+HAS_AGENT_ID = "agent_id" in {f.name for f in dataclasses.fields(llm.LLMContext)}
+NO_AGENT_ID = pytest.mark.skipif(
+    not HAS_AGENT_ID, reason="LLMContext.agent_id exists from Home Assistant 2026.12"
+)
+
+
+def llm_context(
+    platform="conversation.janet_conversation_agent", agent_id=None
+):
+    kwargs = {
+        "platform": platform,
+        "context": None,
+        "language": "en",
+        "assistant": "conversation",
+        "device_id": None,
+    }
+    if HAS_AGENT_ID:
+        kwargs["agent_id"] = agent_id
+    return llm.LLMContext(**kwargs)
 
 
 def test_api_identity(api):
@@ -86,9 +98,65 @@ def test_unbound_agents_have_no_memory(manager):
     assert manager.store_for_call(None) is None
 
 
+@NO_AGENT_ID
+def test_caller_identity_prefers_agent_id():
+    ctx = llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    assert (
+        MemoryManager.caller_identity(ctx) == "conversation.janet_conversation_agent"
+    )
+
+
+def test_core_platform_is_not_an_identity():
+    # Core passes the integration domain as platform: that is not an identity,
+    # so a caller without agent_id gets no memory rather than a guess.
+    assert MemoryManager.caller_identity(llm_context("litellm")) is None
+
+
+@NO_AGENT_ID
+async def test_memory_follows_the_agent_across_integrations(api, manager):
+    # Janet moved to a core conversation integration: platform is now the
+    # integration domain, but agent_id still names her entity, so the bank
+    # (registry id) keeps serving her.
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("janet remembers this")
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "janet remembers this" in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_agent_id_wins_over_platform(api, manager):
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("janet private")
+    instance = await api.async_get_api_instance(
+        llm_context(
+            "conversation.janet_conversation_agent",
+            agent_id="conversation.sylph_agent",
+        )
+    )
+    assert "janet private" not in instance.api_prompt
+
+
+def test_one_store_per_bank(manager):
+    # The store's lock only serialises writes if the same bank gets the same
+    # store across turns and service calls.
+    janet = manager.store_for_call("conversation.janet_conversation_agent")
+    assert manager.store_for_call("conversation.janet_renamed_after_ui_edit") is janet
+    assert manager.store_for_bank("b1") is janet
+
+
+def test_prune_stores_drops_deleted_bank(manager):
+    manager.store_for_call("conversation.janet_conversation_agent")
+    manager.store_for_call("conversation.sylph_agent")
+    manager._entry.subentries.pop("b1")
+    manager.prune_stores()
+    assert "b1" not in manager._stores
+    assert "b2" in manager._stores
+
+
 async def test_no_bank_gets_no_prompt_and_explains_tools(api):
     instance = await api.async_get_api_instance(llm_context("conversation.unbound"))
-    assert instance.api_prompt == ""
     add_tool = next(t for t in instance.tools if t.name == "memory_add")
     result = await add_tool.async_call(
         None,
@@ -113,7 +181,7 @@ async def test_banks_do_not_bleed_over(api, manager):
     store = manager.store_for_call("conversation.janet_conversation_agent")
     await store.async_add("janet knows this")
     instance = await api.async_get_api_instance(llm_context("conversation.sylph_agent"))
-    assert instance.api_prompt == ""
+    assert "janet knows this" not in instance.api_prompt
 
 
 async def test_tool_write_flows_into_next_injection(api):
@@ -149,7 +217,46 @@ async def test_clear_empties_bank(api, manager):
         "conversation.janet_conversation_agent"
     ).async_clear()
     second = await api.async_get_api_instance(llm_context())
-    assert second.api_prompt == ""
+    assert "durable fact" not in second.api_prompt
+
+
+async def test_empty_bank_explains_the_memory_tools(api):
+    # A bank that exists but holds nothing still needs to introduce itself,
+    # or the write tools arrive with no context for why they exist.
+    instance = await api.async_get_api_instance(llm_context())
+    assert "memory bank is empty" in instance.api_prompt
+    assert "memory_add" in instance.api_prompt
+    assert "# Long-term memory" in instance.api_prompt
+
+
+async def test_unbound_agent_gets_no_prompt_at_all(api):
+    instance = await api.async_get_api_instance(llm_context("conversation.nobody"))
+    assert instance.api_prompt == ""
+
+
+async def test_unbound_store_is_a_complete_store():
+    # The write tools read max_chars on success, so the stand-in must carry
+    # the whole store interface rather than only the methods it overrides.
+    store = UnboundStore()
+    assert store.bank_id is None
+    assert store.max_chars == 0
+    assert await store.async_read() == ""
+    for op in (
+        store.async_add("x"),
+        store.async_replace("a", "b"),
+        store.async_remove("a"),
+        store.async_set("x"),
+    ):
+        with pytest.raises(MemoryStoreError, match="No memory bank is assigned"):
+            await op
+
+
+async def test_usage_line_uses_the_assigned_bank_cap(api, manager, entry):
+    entry.options[CONF_MAX_CHARS] = 1500
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("a fact")
+    instance = await api.async_get_api_instance(llm_context())
+    assert "/1500 characters]" in instance.api_prompt
 
 
 async def test_deleting_a_bank_deletes_its_memory(manager):

@@ -24,6 +24,9 @@ class FakeEntry:
         self.data = data or {}
         self.options = options or {}
         self.subentries = subentries or {}
+        # Real ConfigEntry attribute: flow machinery reads it when a subentry
+        # update would schedule a reload.
+        self.update_listeners = []
 
 
 def make_bank(subentry_id, bound_id="rid-1", title="bank", data=None):

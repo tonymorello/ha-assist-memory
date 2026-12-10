@@ -36,9 +36,6 @@ async def async_setup_entry(
     manager = hass.data[DOMAIN][entry.entry_id]
     entities: dict[str, MemoryBankEntity] = {}
 
-    # Drop stale entities/devices from the earlier folder-keyed design.
-    cleanup_legacy(hass, entry)
-
     def add_bank(subentry_id: str, title: str) -> None:
         if subentry_id in entities:
             return
@@ -127,29 +124,6 @@ async def async_setup_entry(
             hass.async_create_task(entity.async_refresh_now())
 
     entry.async_on_unload(hass.bus.async_listen(EVENT_MEMORY_UPDATED, on_memory_updated))
-
-
-def cleanup_legacy(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove entities/devices keyed by scope name (pre-bank design)."""
-    valid_unique_ids = {
-        f"{entry.entry_id}-{subentry_id}" for subentry_id in bank_subentries(entry)
-    }
-    valid_subentry_ids = set(bank_subentries(entry))
-    ent_reg = er.async_get(hass)
-    for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-        if (
-            ent.platform != DOMAIN
-            or not ent.unique_id
-            or ent.unique_id in valid_unique_ids
-        ):
-            continue
-        ent_reg.async_remove(ent.entity_id)
-    dev_reg = dr.async_get(hass)
-    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
-        for identifier in device.identifiers:
-            if identifier[0] == DOMAIN and str(identifier[1]) not in valid_subentry_ids:
-                dev_reg.async_remove_device(device.id)
-                break
 
 
 class MemoryBankEntity(SensorEntity):
