@@ -286,3 +286,123 @@ async def test_a_knowledge_bank_is_written_to_and_searched_like_any_other(
         None, tool_input("memory_search", {"query": "tonnage weekly"}), llm_context
     )
     assert [e["id"] for e in found.data["entries"]] == [written.data["id"]]
+
+
+# --- memory_list -----------------------------------------------------------
+
+async def test_list_returns_every_entry_of_one_bank(tools, tool_input, llm_context, stores):
+    """A knowledge bank is invisible in the prompt, so this is how it is
+    reviewed before being tidied."""
+    first = await stores[0].async_add("The water filter is changed every six months")
+    second = await stores[0].async_add("The spare keys are in the third drawer")
+
+    result = await tool(tools, "memory_list").async_call(
+        None, tool_input("memory_list", {"bank": "janet"}), llm_context
+    )
+    assert result.error is False
+    assert result.data["count"] == 2
+    assert "'janet'" in result.data["usage"]
+    assert [entry["bank"] for entry in result.data["entries"]] == ["janet", "janet"]
+    assert [entry["id"] for entry in result.data["entries"]] == [first["id"], second["id"]]
+    assert [entry["text"] for entry in result.data["entries"]] == [
+        "The water filter is changed every six months",
+        "The spare keys are in the third drawer",
+    ]
+
+
+async def test_list_without_a_bank_covers_all_of_them(
+    tools, tool_input, llm_context, stores
+):
+    await stores[0].async_add("in janet")
+    await stores[1].async_add("in household")
+
+    result = await tool(tools, "memory_list").async_call(
+        None, tool_input("memory_list", {}), llm_context
+    )
+    assert [entry["bank"] for entry in result.data["entries"]] == [
+        "janet",
+        "household",
+    ]
+    assert result.data["count"] == 2
+
+
+async def test_list_is_read_only(tools):
+    listed = tool(tools, "memory_list")
+    assert listed.annotations.read_only is True
+    assert listed.annotations.destructive is False
+
+
+async def test_list_names_the_banks_when_the_bank_argument_is_wrong(
+    tools, tool_input, llm_context
+):
+    result = await tool(tools, "memory_list").async_call(
+        None, tool_input("memory_list", {"bank": "nobody"}), llm_context
+    )
+    assert result.error is True
+    assert "No memory bank named" in result.data["message"]
+
+
+# --- memory_move -----------------------------------------------------------
+
+async def test_move_keeps_the_id_and_empties_the_source(
+    tools, tool_input, llm_context, stores
+):
+    written = await stores[0].async_add("The gate code changes monthly")
+
+    result = await tool(tools, "memory_move").async_call(
+        None,
+        tool_input("memory_move", {"entry_id": written["id"], "bank": "household"}),
+        llm_context,
+    )
+    assert result.error is False
+    assert set(result.data) == {"result", "id", "from", "to", "usage"}
+    assert result.data["result"] == "moved"
+    assert result.data["id"] == written["id"]
+    assert result.data["from"] == "janet"
+    assert result.data["to"] == "household"
+    assert "'household'" in result.data["usage"]
+    assert stores[0].entries() == []
+    assert stores[1].entries()[0]["id"] == written["id"]
+
+
+async def test_move_to_the_bank_it_is_already_in_is_refused(
+    tools, tool_input, llm_context, stores
+):
+    written = await stores[0].async_add("Already where it belongs")
+    result = await tool(tools, "memory_move").async_call(
+        None,
+        tool_input("memory_move", {"entry_id": written["id"], "bank": "janet"}),
+        llm_context,
+    )
+    assert result.error is True
+    assert "already in" in result.data["message"]
+    assert stores[0].entries()[0]["id"] == written["id"]
+
+
+async def test_move_of_an_unknown_id_lists_what_is_known(
+    tools, tool_input, llm_context, stores
+):
+    result = await tool(tools, "memory_move").async_call(
+        None, tool_input("memory_move", {"entry_id": "zzzzzz", "bank": "household"}),
+        llm_context,
+    )
+    assert result.error is True
+    assert "No memory entry with id 'zzzzzz'" in result.data["message"]
+
+
+async def test_move_respects_the_destination_and_leaves_the_source_whole(
+    tools, tool_input, llm_context, stores
+):
+    await stores[1].async_add("z" * 95)
+    written = await stores[0].async_add("far too long for the destination bank")
+
+    result = await tool(tools, "memory_move").async_call(
+        None,
+        tool_input("memory_move", {"entry_id": written["id"], "bank": "household"}),
+        llm_context,
+    )
+    assert result.error is True
+    assert "Memory is full" in result.data["message"]
+    # The fact stays where it was: a failed move is not a lost fact.
+    assert stores[0].entries()[0]["id"] == written["id"]
+    assert len(stores[1].entries()) == 1

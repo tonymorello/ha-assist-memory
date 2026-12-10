@@ -46,6 +46,7 @@ EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
 # the same id the agent cites.
 SERVICE_LIST = "list"
 SERVICE_SEARCH = "search"
+SERVICE_MOVE = "move"
 SERVICE_ADD = "add"
 SERVICE_UPDATE = "update"
 SERVICE_REMOVE = "remove"
@@ -56,3 +57,7 @@ CONF_ENTRY_ID = "memory_id"
 CONF_CONTENT = "content"
 CONF_TEXT = "text"
 CONF_QUERY = "query"
+
+# A move names where the entry is and where it goes; one field per bank, so a
+# call can't be read two ways.
+CONF_TARGET_BANK_ID = "target_memory_bank_id"

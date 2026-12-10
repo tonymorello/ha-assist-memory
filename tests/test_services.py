@@ -29,10 +29,12 @@ from ha_assist_memory.const import (
     CONF_MAX_CHARS,
     CONF_MEMORIES,
     CONF_QUERY,
+    CONF_TARGET_BANK_ID,
     SEARCH_RESULT_LIMIT,
     CONF_TEXT,
     SERVICE_ADD,
     SERVICE_LIST,
+    SERVICE_MOVE,
     SERVICE_REMOVE,
     SERVICE_SEARCH,
     SERVICE_SET,
@@ -367,6 +369,7 @@ def test_all_memory_services_are_registered_with_live_dropdowns(services_hass, e
     assert set(services_hass.services.registered) == {
         SERVICE_LIST,
         SERVICE_SEARCH,
+        SERVICE_MOVE,
         SERVICE_ADD,
         SERVICE_UPDATE,
         SERVICE_REMOVE,
@@ -390,6 +393,7 @@ def test_service_schemas_name_the_bank_and_the_entry(services_hass, entry, manag
     for name, expected in (
         (SERVICE_LIST, {CONF_BANK_ID}),
         (SERVICE_SEARCH, {CONF_QUERY, CONF_BANK_ID}),
+        (SERVICE_MOVE, {CONF_BANK_ID, CONF_ENTRY_ID, CONF_TARGET_BANK_ID}),
         (SERVICE_ADD, {CONF_BANK_ID, CONF_CONTENT}),
         (SERVICE_UPDATE, {CONF_BANK_ID, CONF_ENTRY_ID, CONF_TEXT}),
         (SERVICE_REMOVE, {CONF_BANK_ID, CONF_ENTRY_ID}),
@@ -492,3 +496,76 @@ def test_the_id_dropdown_is_live_but_accepts_a_typed_id(services_hass, entry, ma
     assert selector.config["custom_value"] is True
     # An id typed from list output passes even though no bank has entries yet.
     assert schema({CONF_BANK_ID: "b1", CONF_ENTRY_ID: "abc123"})[CONF_ENTRY_ID] == "abc123"
+
+
+# --- moving an entry between banks ------------------------------------------
+
+def move_call(source_bank, entry_id, target_bank):
+    return SimpleNamespace(
+        data={
+            CONF_BANK_ID: source_bank,
+            CONF_ENTRY_ID: entry_id,
+            CONF_TARGET_BANK_ID: target_bank,
+        }
+    )
+
+
+async def test_move_carries_an_entry_between_banks(manager):
+    janet = manager.store_for_bank("b1")
+    household = manager.store_for_bank("b2")
+    written = await janet.async_add("The printer toner is in the third drawer")
+
+    result = await manager.handle_move(move_call("b1", written["id"], "b2"))
+    assert result["id"] == written["id"]
+    assert result["from"] == "janet"
+    assert result["to"] == "household"
+    assert janet.entries() == []
+    assert [memory["id"] for memory in household.entries()] == [written["id"]]
+    assert result["used_chars"] == household.used()
+    assert result["max_chars"] == 200
+
+
+async def test_move_still_requires_the_pair_of_bank_and_id(manager):
+    """Naming the wrong source bank is a mistake, not a guess — the same check
+    update and remove make."""
+    written = await manager.store_for_bank("b1").async_add("Only in janet")
+    with pytest.raises(ServiceValidationError, match="No memory entry with id"):
+        await manager.handle_move(move_call("b2", written["id"], "b2"))
+
+
+async def test_move_to_an_unknown_bank_is_refused(manager):
+    written = await manager.store_for_bank("b1").async_add("a fact")
+    with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
+        await manager.handle_move(move_call("b1", written["id"], "nope"))
+
+
+async def test_move_into_a_full_bank_leaves_the_entry_in_place(manager):
+    household = manager.store_for_bank("b2")
+    await household.async_add("z" * 195)
+    written = await manager.store_for_bank("b1").async_add(
+        "far too long for the destination"
+    )
+    with pytest.raises(ServiceValidationError, match="Memory is full"):
+        await manager.handle_move(move_call("b1", written["id"], "b2"))
+    assert manager.store_for_bank("b1").entries()[0]["id"] == written["id"]
+    assert len(household.entries()) == 1
+
+
+async def test_move_between_banks_of_different_assistants_is_allowed(manager, entry):
+    """A person promoting a fact into a shared bank need not own that bank."""
+    entry.subentries["b3"] = make_bank("b3", "rid-sylph", "sylph", cap=500)
+    written = await manager.store_for_bank("b1").async_add("A fact worth sharing")
+    result = await manager.handle_move(move_call("b1", written["id"], "b3"))
+    assert result["to"] == "sylph"
+    assert manager.store_for_bank("b3").entries()[0]["id"] == written["id"]
+
+
+def test_move_service_offers_two_bank_dropdowns(services_hass, entry, manager):
+    register_services(services_hass, entry, manager)
+    desc = description(services_hass, SERVICE_MOVE)
+    assert desc["fields"][CONF_TARGET_BANK_ID]["required"] is True
+    options = {
+        option["value"]: option["label"]
+        for option in desc["fields"][CONF_TARGET_BANK_ID]["selector"]["select"]["options"]
+    }
+    assert options == {"b1": "janet", "b2": "household"}

@@ -2,48 +2,63 @@
 
 A single API instance ("Memory Management") is registered once. Each turn the
 manager resolves the calling agent (``llm_context.agent_id``) to every bank
-bound to it. Operational banks are injected as one memory section — one
-labelled sub-section each, each reporting its own character budget. Knowledge
-banks are NOT injected: they are named in a pointer with their entry count, so
-the agent knows what it can look up, and the entries themselves come only from
-``memory_search``. The write tools act on every bound bank either way. An
-agent with no bank gets an empty prompt and tools that explain the situation.
+bound to it. Every bank bound to the agent is introduced, including an empty one: a bank
+the agent has never heard of is a bank it will never write to. Operational
+banks are injected with their entries and their own character budget. Knowledge
+banks are NOT injected — they are named, with their entry count or a note that
+they are empty, and their content comes only from ``memory_search`` or
+``memory_list``. The tools act on every bound bank either way. An agent with no
+bank gets an empty prompt and tools that explain the situation.
 """
 
 from __future__ import annotations
 
 from homeassistant.helpers import llm
 
-from .const import BANK_TYPE_KNOWLEDGE, BANK_TYPE_OPERATIONAL
+from .const import BANK_TYPE_KNOWLEDGE
 from .memory_tools import memory_tools
 
 _PROMPT_HEADER = (
     "# Long-term memory\n\n"
-    "The following are durable facts learned in past conversations, grouped by "
-    "memory bank. Treat them as known context. They remain valid unless "
-    "corrected or removed with the memory tools. Keep memory to short "
-    "declarative facts worth remembering across conversations — not moods, not "
-    "one-off details. Each entry is addressed by the id in brackets, used with "
-    "memory_update and memory_remove; memory_add takes the name of the bank to "
-    "write to."
+    "Your memory banks are listed below. Facts already stored are shown for the "
+    "banks that hold them; treat them as known context, valid unless corrected "
+    "or removed with the memory tools. Keep memory to short declarative facts "
+    "worth remembering across conversations — not moods, not one-off details. "
+    "Each entry is addressed by the id in brackets, used with memory_update and "
+    "memory_remove; memory_add names the bank to write to, and memory_move "
+    "relocates an entry between banks. A bank marked empty is yours to fill: a "
+    "fact that belongs there goes there, not to the nearest bank that happens "
+    "to have room."
+)
+
+# An empty bank is stated as a place to write, not merely as nothing: the
+# point of listing it is that the agent can use it.
+_EMPTY_BANK_SECTION = (
+    "## Bank: {title} (empty)\n"
+    "Nothing stored yet. Store facts here with memory_add(content, "
+    'bank="{title}").'
 )
 
 # Naming a knowledge bank is the whole point: an agent that does not know a
-# bank exists will not search it. The count says whether searching is worth
-# trying, and the entries stay out of the prompt either way.
+# bank exists will neither search it nor write to it. The count says whether a
+# search is worth trying; an empty one is still listed, because the invitation
+# to store something is the useful part.
 _KNOWLEDGE_POINTER = (
     "## Knowledge banks (not shown)\n"
     "{entries}\n"
-    "These hold facts worth having but not carrying in every turn. Look them "
-    "up with memory_search when a question touches them; the ids it returns "
-    "work with memory_update and memory_remove."
+    "These hold facts worth having but not carrying in every turn. Find "
+    'specific ones with memory_search(query), or memory_list(bank="…") for '
+    "everything in one, so you can review and tidy it. The ids those return "
+    "work with memory_update, memory_remove, and memory_move."
 )
 
-_EMPTY_BANK = (
-    "# Long-term memory\n\n"
-    "Your memory banks ({banks}) are empty. When someone states something "
-    "worth keeping across conversations, store it with memory_add in the "
-    "appropriate bank as a short declarative fact."
+_KNOWLEDGE_LINE = (
+    '- "{title}": {count} entries — memory_search(query), or '
+    'memory_list(bank="{title}") to read them all'
+)
+_KNOWLEDGE_EMPTY_LINE = (
+    '- "{title}": empty — store facts here with memory_add(content, '
+    'bank="{title}")'
 )
 
 
@@ -57,12 +72,16 @@ def bank_section(store) -> str:
 
 
 def knowledge_pointer(stores) -> str:
-    """One line per knowledge bank: what it is called and how much it holds."""
-    return _KNOWLEDGE_POINTER.format(
-        entries="\n".join(
-            f'- "{store.title}": {len(store.entries())} entries' for store in stores
+    """One line per knowledge bank: what it is called, and what is in it."""
+    lines = []
+    for store in stores:
+        count = len(store.entries())
+        lines.append(
+            _KNOWLEDGE_LINE.format(title=store.title, count=count)
+            if count
+            else _KNOWLEDGE_EMPTY_LINE.format(title=store.title)
         )
-    )
+    return _KNOWLEDGE_POINTER.format(entries="\n".join(lines))
 
 
 class MemoryAPI(llm.API):
@@ -85,32 +104,21 @@ class MemoryAPI(llm.API):
                 tools=memory_tools([]),
             )
 
-        shown = [
-            store
-            for store in stores
-            if store.bank_type == BANK_TYPE_OPERATIONAL and store.entries()
-        ]
-        searchable = [
-            store
-            for store in stores
-            if store.bank_type == BANK_TYPE_KNOWLEDGE and store.entries()
-        ]
-
-        parts: list[str] = []
-        if shown:
-            parts.append(_PROMPT_HEADER)
-            parts.extend(bank_section(store) for store in shown)
-        if searchable:
-            parts.append(knowledge_pointer(searchable))
-        if not parts:
-            # Banks that exist but are empty still need to be explained,
-            # otherwise the tools arrive with no context for using them. An
-            # empty knowledge bank gets no pointer: there is nothing to find.
-            api_prompt = _EMPTY_BANK.format(
-                banks=", ".join(store.title for store in stores)
+        parts: list[str] = [_PROMPT_HEADER]
+        for store in stores:
+            if store.bank_type == BANK_TYPE_KNOWLEDGE:
+                continue
+            parts.append(
+                bank_section(store)
+                if store.entries()
+                else _EMPTY_BANK_SECTION.format(title=store.title)
             )
-        else:
-            api_prompt = "\n\n".join(parts)
+        knowledge = [
+            store for store in stores if store.bank_type == BANK_TYPE_KNOWLEDGE
+        ]
+        if knowledge:
+            parts.append(knowledge_pointer(knowledge))
+        api_prompt = "\n\n".join(parts)
 
         return llm.APIInstance(
             api=self,

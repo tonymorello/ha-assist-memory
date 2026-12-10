@@ -23,9 +23,9 @@ and read through keyword search. Type changes what is shown, not what is
 stored, so every path below works identically for both.
 Every bank is an entity showing usage of its own cap, and the bank settings
 dialog configures the bank itself. Its contents are read and written through
-services that mirror the agent's tools — ``list``, ``search``, ``add``,
-``update``, ``remove`` — each naming the bank and, for a write to one entry,
-the entry's id; ``set`` replaces a whole bank in one call.
+services that mirror the agent's tools — ``list``, ``search``, ``move``,
+``add``, ``update``, ``remove`` — each naming the bank and, for a write to one
+entry, the entry's id; ``set`` replaces a whole bank in one call.
 """
 
 from __future__ import annotations
@@ -61,6 +61,7 @@ from .const import (
     CONF_ENTRY_ID,
     CONF_MEMORIES,
     CONF_QUERY,
+    CONF_TARGET_BANK_ID,
     CONF_TEXT,
     DOMAIN,
     ENTRY_CREATED,
@@ -69,6 +70,7 @@ from .const import (
     ENTRY_UPDATED,
     SERVICE_ADD,
     SERVICE_LIST,
+    SERVICE_MOVE,
     SERVICE_SEARCH,
     SERVICE_REMOVE,
     SERVICE_SET,
@@ -78,6 +80,7 @@ from .const import (
 from .llm_api import MemoryAPI
 from .store import (
     MemoryStore,
+    move_entry,
     search_stores,
     MemoryStoreError,
     upgrade_bank,
@@ -300,6 +303,31 @@ class MemoryManager:
             "max_chars": store.max_chars,
         }
 
+    async def handle_move(self, call: ServiceCall) -> dict:
+        """Relocate an entry between banks — the promotion and demotion path.
+
+        The source bank is named as everywhere else, and the destination is a
+        second field: one field per bank, so a call cannot be read two ways.
+        Promotion is not a special case here — moving an entry into an
+        operational bank is what puts it in the prompt.
+        """
+        _source, existing = self._named_entry(call)
+        destination = self.store_for_bank(call.data[CONF_TARGET_BANK_ID])
+        try:
+            from_bank, moved = await move_entry(
+                self.bank_stores(), existing.get(ENTRY_ID), destination
+            )
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+        return {
+            "id": moved.get(ENTRY_ID),
+            "from": from_bank,
+            "to": destination.title,
+            "text": moved.get(ENTRY_TEXT),
+            "used_chars": destination.used(),
+            "max_chars": destination.max_chars,
+        }
+
 
 def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
     """Live list of the entry's memory banks for the service dropdown."""
@@ -392,6 +420,8 @@ def service_description(name: str, entry: ConfigEntry) -> dict:
         fields[CONF_BANK_ID]["selector"] = _selector_payload(_bank_selector(entry))
     if CONF_ENTRY_ID in fields:
         fields[CONF_ENTRY_ID]["selector"] = _selector_payload(_entry_selector(entry))
+    if CONF_TARGET_BANK_ID in fields:
+        fields[CONF_TARGET_BANK_ID]["selector"] = _selector_payload(_bank_selector(entry))
     return {
         "name": doc.get("name", ""),
         "description": doc.get("description", ""),
@@ -404,6 +434,7 @@ def service_description(name: str, entry: ConfigEntry) -> dict:
 SERVICE_NAMES = (
     SERVICE_LIST,
     SERVICE_SEARCH,
+    SERVICE_MOVE,
     SERVICE_ADD,
     SERVICE_UPDATE,
     SERVICE_REMOVE,
@@ -438,6 +469,17 @@ def register_services(
                 }
             ),
             SupportsResponse.ONLY,
+        ),
+        (
+            SERVICE_MOVE,
+            vol.Schema(
+                {
+                    vol.Required(CONF_BANK_ID): bank,
+                    vol.Required(CONF_ENTRY_ID): memory,
+                    vol.Required(CONF_TARGET_BANK_ID): bank,
+                }
+            ),
+            SupportsResponse.OPTIONAL,
         ),
         (
             SERVICE_ADD,

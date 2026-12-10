@@ -158,6 +158,63 @@ def search_stores(stores, query: str, limit: int = SEARCH_RESULT_LIMIT) -> list[
     ]
 
 
+async def move_entry(stores: list["MemoryStore"], entry_id: str, destination: "MemoryStore"):
+    """Move one entry, by id, into another bank. Returns (source bank, entry).
+
+    The id travels with the entry: a conversation may already refer to it, and
+    ids are unique across the config entry, so a move cannot collide. That is
+    also what makes promotion cheap — moving a fact into an operational bank
+    puts it in the prompt, and moving it out takes it out, without anyone
+    touching bank settings.
+
+    Destination is checked and written first, so a bank that cannot hold the
+    fact fails with the source still intact: that is the answer an agent can
+    act on. HA's config storage has no transaction across two subentries, so
+    the second write is undone by hand rather than leaving the fact in both
+    banks. Locks are taken in bank-id order, so two moves in opposite
+    directions cannot deadlock.
+    """
+    wanted = entry_id.strip()
+    if destination.find(wanted):
+        raise MemoryStoreError(
+            f"Memory entry '{wanted}' is already in '{destination.title}'."
+        )
+    source = None
+    found = None
+    for store in stores:
+        if store.bank_id == destination.bank_id:
+            continue
+        hit = store.find(wanted)
+        if hit is not None:
+            source, found = store, hit
+            break
+    if source is None or found is None:
+        raise MemoryStoreError(
+            f"No memory entry with id '{wanted}' in another bank. Names come "
+            "from the memory section of your prompt or from memory_search."
+        )
+
+    moved = {**found, ENTRY_UPDATED: _now()}
+    first, second = sorted((destination, source), key=lambda store: store.bank_id)
+    async with first._lock, second._lock:
+        memories = destination.entries()
+        check_cap(budget([*memories, moved]), destination.max_chars, "move")
+        memories.append(moved)
+        destination._write(memories)
+        try:
+            kept = [
+                memory
+                for memory in source.entries()
+                if memory.get(ENTRY_ID) != wanted
+            ]
+            source._write(kept)
+        except Exception:
+            # Put the destination back: a half-finished move is a duplicate.
+            await destination.async_remove(wanted)
+            raise
+    return source.title, moved
+
+
 def texts_from_input(text: str) -> list[str]:
     """Split text supplied by a human or an automation into entry texts.
 

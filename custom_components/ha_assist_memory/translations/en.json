@@ -49,7 +49,7 @@
   "services": {
   "list": {
     "name": "List memory entries",
-    "description": "Reports a memory bank's entries - their ids, text, and timestamps - and how much of the bank's character cap is in use. Read this before naming an id in edit or delete.",
+    "description": "Reports a memory bank's entries - their ids, text, and timestamps - and how much of the bank's character cap is in use. Read this before naming an id in edit or delete. It reads every type, so this is also how a knowledge bank is reviewed: its entries are never in a prompt.",
     "fields": {
       "memory_bank_id": {
         "name": "Memory bank",
@@ -68,6 +68,24 @@
       "memory_bank_id": {
         "name": "Memory bank",
         "description": "Optional. Search only this bank; leave it empty to search all of them."
+      }
+    }
+  },
+  "move": {
+    "name": "Move memory entry",
+    "description": "Moves one memory entry into another bank, keeping its id. This is how a fact is promoted or retired: moving an entry into an operational bank makes it part of every prompt, and moving it out of one leaves it searchable only. The destination's character cap applies - if it is full, shorten or remove what is there first.",
+    "fields": {
+      "memory_bank_id": {
+        "name": "Memory bank",
+        "description": "The bank the entry is in now."
+      },
+      "memory_id": {
+        "name": "Memory entry",
+        "description": "The entry to move."
+      },
+      "target_memory_bank_id": {
+        "name": "Destination bank",
+        "description": "The bank to move the entry to. It can belong to a different assistant."
       }
     }
   },

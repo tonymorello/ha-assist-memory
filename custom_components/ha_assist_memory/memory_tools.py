@@ -14,6 +14,11 @@ are addressable rather than text-matching:
   agent can reach. Search sees everything on purpose: a bank's type decides
   what is injected, not what exists, so re-typing a bank cannot make an entry
   unfindable.
+- ``memory_list(bank=None)`` — every entry of one bank, or of all of them,
+  for reviewing a bank that is not in the prompt.
+- ``memory_move(entry_id, bank)`` — relocate an entry between banks, keeping
+  its id. Moving a fact into an operational bank promotes it into the prompt;
+  moving it out demotes it. Bank settings are nobody's tool.
 
 Usage guidance lives in the injected prompt (llm_api); these descriptions
 state only what the operation does.
@@ -26,11 +31,12 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
-from .const import DOMAIN, ENTRY_ID
+from .const import DOMAIN, ENTRY_ID, ENTRY_TEXT, ENTRY_UPDATED
 from .store import (
     NO_BANK_MESSAGE,
     MemoryStore,
     MemoryStoreError,
+    move_entry,
     search_stores,
 )
 
@@ -264,6 +270,110 @@ class MemorySearchTool(_MemoryTool):
         )
 
 
+class MemoryListTool(_MemoryTool):
+    """Read a whole bank: what a knowledge bank actually holds, or everything."""
+
+    name = "memory_list"
+    description = (
+        "List every entry in one of your memory banks, or in all of them, with "
+        "their ids. A knowledge bank is not shown in your prompt, so this is "
+        "how you review what is in it before consolidating or moving things "
+        "out. Read-only."
+    )
+    parameters = vol.Schema({vol.Optional("bank"): vol.All(str, vol.Length(min=1))})
+    annotations = llm.ToolAnnotations(
+        read_only=True, destructive=False, idempotent=True, open_world=False
+    )
+
+    async def async_call(
+        self,
+        hass: HomeAssistant,
+        tool_input: llm.ToolInput,
+        llm_context: llm.LLMContext,
+    ) -> llm.ToolResult:
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        stores = self._stores
+        if "bank" in tool_input.tool_args:
+            target = self._resolve_bank(tool_input.tool_args["bank"])
+            if isinstance(target, llm.ToolResult):
+                return target
+            stores = [target]
+
+        # One level of nesting, as memory_search reports: the bank travels with
+        # each entry rather than wrapping them, which is both flatter to read
+        # and what HA's tool-result payload type accepts.
+        entries: list[dict] = [
+            {
+                "bank": store.title,
+                "id": str(entry.get(ENTRY_ID) or ""),
+                "text": str(entry.get(ENTRY_TEXT) or ""),
+                "updated": str(entry.get(ENTRY_UPDATED) or ""),
+            }
+            for store in stores
+            for entry in store.entries()
+        ]
+        # Each row carries its own bank, so there is no second structure to
+        # line entries up against — the same shape memory_search reports.
+        return llm.ToolResult(
+            data={
+                "result": "listed",
+                "count": len(entries),
+                "usage": " ".join(self._usage(store) for store in stores),
+                "entries": entries,
+            }
+        )
+
+
+class MemoryMoveTool(_MemoryTool):
+    """Move an entry to another bank — the promotion and tidying path."""
+
+    name = "memory_move"
+    description = (
+        "Move one memory entry into another bank, keeping its id. Use it to "
+        "promote a fact into an operational bank so it appears in every prompt, "
+        "to move a fact out of the prompt when it is only worth looking up, or "
+        "to hand a fact from a personal bank to a shared one. The destination's "
+        "character cap applies: if it is full, consolidate there first."
+    )
+    parameters = vol.Schema(
+        {
+            vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
+            vol.Required("bank"): vol.All(str, vol.Length(min=1)),
+        }
+    )
+    annotations = llm.ToolAnnotations(
+        read_only=False, destructive=False, idempotent=True, open_world=False
+    )
+
+    async def async_call(
+        self,
+        hass: HomeAssistant,
+        tool_input: llm.ToolInput,
+        llm_context: llm.LLMContext,
+    ) -> llm.ToolResult:
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        destination = self._resolve_bank(tool_input.tool_args["bank"])
+        if isinstance(destination, llm.ToolResult):
+            return destination
+        try:
+            from_bank, moved = await move_entry(
+                self._stores, tool_input.tool_args["entry_id"], destination
+            )
+        except MemoryStoreError as err:
+            return self._error(str(err))
+        return llm.ToolResult(
+            data={
+                "result": "moved",
+                "id": moved[ENTRY_ID],
+                "from": from_bank,
+                "to": destination.title,
+                "usage": self._usage(destination),
+            }
+        )
+
+
 def memory_tools(stores: list[MemoryStore]) -> list[llm.Tool]:
     """The tools for the banks bound to one agent (empty list if none)."""
     return [
@@ -271,4 +381,6 @@ def memory_tools(stores: list[MemoryStore]) -> list[llm.Tool]:
         MemoryUpdateTool(stores),
         MemoryRemoveTool(stores),
         MemorySearchTool(stores),
+        MemoryListTool(stores),
+        MemoryMoveTool(stores),
     ]

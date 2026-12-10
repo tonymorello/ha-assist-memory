@@ -350,16 +350,6 @@ async def test_retyping_a_bank_moves_its_entries_out_of_the_prompt(api, manager,
 
 
 @NO_AGENT_ID
-async def test_an_empty_knowledge_bank_is_not_announced(api, manager, entry):
-    """Nothing to find, so no line inviting a search that cannot succeed."""
-    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
-    instance = await api.async_get_api_instance(
-        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
-    )
-    assert '- "household"' not in instance.api_prompt
-
-
-@NO_AGENT_ID
 async def test_a_knowledge_only_agent_is_told_what_to_search(api, manager, entry):
     typed(entry, "b1", BANK_TYPE_KNOWLEDGE)
     await manager.stores_for_call("conversation.janet_conversation_agent")[0].async_add(
@@ -369,7 +359,9 @@ async def test_a_knowledge_only_agent_is_told_what_to_search(api, manager, entry
         llm_context("litellm", agent_id="conversation.janet_conversation_agent")
     )
     assert "Only kept for lookup" not in instance.api_prompt
-    assert "# Long-term memory" not in instance.api_prompt
+    # The knowledge bank contributes no section of its own; its other banks
+    # still get theirs, which is what the type is meant to change.
+    assert "## Bank: janet" not in instance.api_prompt
     assert '- "janet": 1 entries' in instance.api_prompt
     # The tools still work: knowledge is editable by id, as anything else is.
     assert "memory_search" in {t.name for t in instance.tools}
@@ -385,3 +377,98 @@ async def test_all_banks_empty_still_explains_the_tools(api, manager, entry):
     assert "janet" in instance.api_prompt and "household" in instance.api_prompt
     assert "memory_add" in instance.api_prompt
 
+
+@NO_AGENT_ID
+async def test_an_empty_knowledge_bank_is_offered_as_a_place_to_write(api, entry):
+    """An agent that cannot see a bank will never write to it, so an empty
+    knowledge bank is named as an empty one rather than left out."""
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert '- "household": empty' in instance.api_prompt
+    assert 'bank="household"' in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_an_empty_operational_bank_is_listed_next_to_a_filled_one(
+    api, manager, entry
+):
+    """Per-bank, not per-agent: the filled bank is not marked empty, and the
+    empty one is still introduced as somewhere to write."""
+    janet = manager.stores_for_call("conversation.janet_conversation_agent")[0]
+    await janet.async_add("a fact janet holds")
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    prompt = instance.api_prompt
+    assert "## Bank: janet (empty)" not in prompt
+    assert "## Bank: household (empty)" in prompt
+    assert 'memory_add(content, bank="household")' in prompt
+
+
+@NO_AGENT_ID
+async def test_the_prompt_tells_the_agent_how_to_review_a_knowledge_bank(
+    api, manager, entry
+):
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    await manager.stores_for_call("conversation.janet_conversation_agent")[1].async_add(
+        "something kept only for lookup"
+    )
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert 'memory_list(bank="household")' in instance.api_prompt
+    assert "memory_move" in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_moving_an_entry_into_an_operational_bank_puts_it_in_the_prompt(
+    api, manager, entry
+):
+    """Promotion is a move, not a setting: the same id shows up in the prompt
+    once it lands in an operational bank."""
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    household = manager.stores_for_call("conversation.janet_conversation_agent")[1]
+    written = await household.async_add("The water filter is changed every six months")
+
+    before = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert "The water filter is changed every six months" not in before.api_prompt
+
+    moved = await tool(before.tools, "memory_move").async_call(
+        None,
+        llm.ToolInput(
+            tool_name="memory_move",
+            tool_args={"entry_id": written["id"], "bank": "janet"},
+        ),
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent"),
+    )
+    assert moved.error is False
+    assert moved.data["from"] == "household"
+    assert moved.data["to"] == "janet"
+
+    after = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert (
+        f"- [{written['id']}] The water filter is changed every six months"
+        in after.api_prompt
+    )
+    assert household.entries() == []
+
+
+@NO_AGENT_ID
+async def test_the_agent_is_offered_the_read_and_move_tools(api, manager):
+    instance = await api.async_get_api_instance(
+        llm_context("litellm", agent_id="conversation.janet_conversation_agent")
+    )
+    assert {t.name for t in instance.tools} == {
+        "memory_add",
+        "memory_update",
+        "memory_remove",
+        "memory_search",
+        "memory_list",
+        "memory_move",
+    }

@@ -56,17 +56,18 @@ which subject a fact belongs to is a silent mistake.
   every write — an overflowing write fails and tells the agent to consolidate
   in one operation. Nothing is ever silently truncated. The cap budgets the
   memory text itself, not the `- [id]` markup we render around it.
-- **Injection** (operational banks only): an agent with injected banks gets a
-  framing header that explains the sections and the ids. Each bank appears
-  under its own name with a usage line (`[Usage: 1240/5000 characters]`) so a
-  crowded memory is visible and actionable; an empty bank is introduced as
-  empty, so the tools never arrive without context. An agent with no bank gets
-  no prompt at all.
-- **Knowledge banks** are never injected. Each one is *named* in the prompt
-  with its entry count and pointed at `memory_search`, because an agent that
-  does not know a bank exists will not look in it. An empty knowledge bank is
-  not named: there is nothing to find, and a line inviting a search that
-  cannot succeed is noise.
+- **Injection** (operational banks only): the prompt opens with a header that
+  explains the sections and the ids. Each bank appears under its own name with
+  a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is visible
+  and actionable. An agent with no bank gets no prompt at all.
+- **Every bank is listed, empty ones as empty.** A bank the agent has never
+  heard of is a bank it will never write to, so an empty bank is named and
+  offered as somewhere to write rather than left out. The marking is per bank:
+  a bank with content is never described as empty.
+- **Knowledge banks** are never injected. Each one is *named* in the prompt —
+  with its entry count and a pointer to `memory_search`, or as empty and
+  available to write to — because an agent that does not know a bank exists
+  will neither look in it nor store anything there.
 
   Type is a view, not a rewrite. Changing it in the bank's dialog moves
   entries out of the prompt or into it; the entries, their ids, the cap, the
@@ -77,8 +78,14 @@ which subject a fact belongs to is a silent mistake.
   - `memory_update(entry_id, text)` — rewrite one entry by its id.
   - `memory_remove(entry_id)` — delete one entry by its id.
   - `memory_search(query, bank?)` — keyword search, returning matching entries
-    with their ids and the bank each came from. This is how a knowledge bank
-    is read.
+    with their ids and the bank each came from.
+  - `memory_list(bank?)` — every entry of one bank, or of all of them. This is
+    how a knowledge bank is reviewed rather than sampled, which is what makes
+    consolidating or moving things out possible at all.
+  - `memory_move(entry_id, bank)` — relocate an entry into another bank,
+    keeping its id. Moving a fact into an operational bank promotes it into
+    every prompt; moving it out leaves it searchable. Promotion is a move, not
+    a setting, so nobody has to open a dialog to change what an agent carries.
   Entries are addressed by id, not by matching their text, so an edit can't
   quietly hit the wrong fact. The writes report current usage after each
   mutation.
@@ -123,6 +130,11 @@ which subject a fact belongs to is a silent mistake.
     timestamps, plus usage against the cap. This is how you read an id.
   - `search(query, memory_bank_id?)` — the same keyword search the agent has,
     across every bank or one named bank, returning ids and their banks.
+  - `move(memory_bank_id, memory_id, target_memory_bank_id)` — relocate an
+    entry between banks, keeping its id. The destination can belong to a
+    different assistant: promoting a personal fact into a shared bank is a
+    person's call, not the agent's. The destination's cap applies, and a
+    destination that cannot hold the fact fails with the source untouched.
   - `add(memory_bank_id, content)` — append one fact, returning the id it was
     given: the same id the assistant cites.
   - `update(memory_bank_id, memory_id, text)` — rewrite one entry; its id and

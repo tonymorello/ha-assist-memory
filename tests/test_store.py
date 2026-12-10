@@ -23,6 +23,7 @@ from ha_assist_memory.store import (
     MemoryStoreError,
     bank_max_chars,
     check_cap,
+    move_entry,
     new_ids,
     render,
     upgrade_bank,
@@ -410,3 +411,79 @@ def test_search_results_carry_the_bank_they_came_from(hass_stub, entry):
     asyncio.run(write())
     hits = search_stores([janet, household], "gate code")
     assert [(hit["bank"], hit["matches"]) for hit in hits] == [("janet", 2), ("household", 2)]
+
+
+# --- moving an entry between banks ------------------------------------------
+
+@pytest.fixture
+def pair(hass_stub):
+    """Two banks of one config entry, which is what a move needs."""
+    entry = FakeEntry(
+        subentries={
+            "b1": make_bank("b1", "rid-j", "janet", cap=200),
+            "b2": make_bank("b2", "rid-j", "household", cap=200),
+        }
+    )
+    return [MemoryStore(hass_stub, entry, "b1"), MemoryStore(hass_stub, entry, "b2")]
+
+
+async def test_move_carries_the_id_and_empties_the_source(pair):
+    source, destination = pair
+    written = await source.async_add("The garage door code is 4 8 2 1")
+
+    from_bank, moved = await move_entry(pair, written[ENTRY_ID], destination)
+    assert from_bank == "janet"
+    assert moved[ENTRY_ID] == written[ENTRY_ID]
+    assert moved[ENTRY_TEXT] == "The garage door code is 4 8 2 1"
+    assert source.entries() == []
+    assert [memory[ENTRY_ID] for memory in destination.entries()] == [written[ENTRY_ID]]
+
+
+async def test_move_keeps_the_creation_date_and_marks_the_move(pair):
+    source, destination = pair
+    written = await source.async_add("A fact with history")
+    _from, moved = await move_entry(pair, written[ENTRY_ID], destination)
+    assert moved[ENTRY_CREATED] == written[ENTRY_CREATED]
+    assert moved[ENTRY_UPDATED] != written[ENTRY_UPDATED]
+
+
+async def test_a_move_never_leaves_the_id_in_two_banks(pair):
+    source, destination = pair
+    written = await source.async_add("Move me once")
+    await move_entry(pair, written[ENTRY_ID], destination)
+    assert sum(len(store.entries()) for store in pair) == 1
+
+
+async def test_a_move_into_a_full_bank_leaves_the_fact_where_it_was(pair):
+    source, destination = pair
+    await destination.async_add("z" * 195)
+    written = await source.async_add("one fact too many for the destination")
+
+    with pytest.raises(MemoryStoreError, match="Memory is full"):
+        await move_entry(pair, written[ENTRY_ID], destination)
+    assert [memory[ENTRY_ID] for memory in source.entries()] == [written[ENTRY_ID]]
+    assert len(destination.entries()) == 1
+
+
+async def test_moving_an_entry_that_is_already_there_is_refused(pair):
+    source, _destination = pair
+    written = await source.async_add("Only in janet")
+    with pytest.raises(MemoryStoreError, match="already in 'janet'"):
+        await move_entry([source], written[ENTRY_ID], source)
+
+
+async def test_moving_an_unknown_id_is_refused(pair):
+    with pytest.raises(MemoryStoreError, match="No memory entry with id"):
+        await move_entry(pair, "zzzzzz", pair[1])
+
+
+async def test_a_move_reports_both_banks_to_the_event_bus(pair, hass_stub):
+    source, destination = pair
+    await source.async_add("A fact that travels")
+    hass_stub.events.clear()
+    await move_entry(pair, source.entries()[0][ENTRY_ID], destination)
+    # The event carries bank ids, not titles: consumers track banks by id.
+    banks = {
+        event[1]["bank"] for event in hass_stub.events if event[0] == EVENT_MEMORY_UPDATED
+    }
+    assert banks == {"b1", "b2"}
