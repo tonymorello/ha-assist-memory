@@ -68,23 +68,22 @@ entity identity get no memory.
 
 ## Observability
 
-- **Sensors**: one diagnostic sensor per memory scope —
-  `sensor.assist_memory_<scope>_memory_usage` shows the percentage of the
-  character cap in use, with `used_chars`, `max_chars`, `entries`, and the
-  full `content` as attributes. Sensors appear automatically when a scope
-  gets its first write, refresh immediately on every mutation, and are
-  removed again if the scope's directory disappears. State changes fire
-  ordinary `state_changed` events, so automations can react to memory edits
-  (e.g. notify when Janet's memory passes 80%).
-- **Services**: `ha_assist_memory.clear` empties a memory bank, and
-  `ha_assist_memory.set` replaces its contents — that's the human edit path,
-  since HA entity *states* are hard-capped at 255 characters and can't hold a
-  memory file (attributes can, but are read-only). Both services target the
-  bank **entity** through a picker filtered to this integration. Human input is normalized: one fact per line (no need
-  to type the `§` marker), or use `§` explicitly; empty lines and control
-  characters are dropped. Both services go through the same atomic write and
-  cap as the agent's tools. `set` is destructive — the file itself is your
-  backup surface.
+- **Bank entities**: every memory bank gets its own device and sensor entity
+  at creation, grouped under the bank in the UI. The state is the percentage
+  of the character cap in use; `used_chars`, `max_chars`, `entries`, and the
+  full `content` ride as attributes. Entities refresh on every mutation and
+  disappear with the bank. State changes fire ordinary `state_changed`
+  events, so automations can react to memory edits
+- **Services**: `ha_assist_memory.set` replaces a bank's contents — the human
+  edit path, since HA entity *states* are hard-capped at 255 characters and
+  can't hold a memory. It targets the bank **entity** through a picker
+  filtered to this integration; the current content is visible in the
+  entity's `content` attribute, so editing means copy, modify, submit. (There
+  is deliberately no `clear` service: deleting a bank deletes its memory.)
+  Human input is normalized: one fact per line (no need to type the `§`
+  marker), or use `§` explicitly; empty lines and control characters are
+  dropped. The same atomic write and cap apply as to the agent's tools.
+  `set` is destructive — core backups are the recovery surface.
 
 ## Notes
 

@@ -15,7 +15,7 @@ prompt and mutated through the write tools. Agents with no bank assigned are
 memoryless; agents that don't select the API are untouched.
 
 Every bank is an entity showing usage of its character cap, and the
-``clear``/``set`` services target bank entities directly.
+``set`` targets bank entities directly.
 """
 
 from __future__ import annotations
@@ -46,7 +46,6 @@ from .const import (
     DOMAIN,
     MEMORY_DIR_NAME,
     MEMORY_FILENAME,
-    SERVICE_CLEAR,
     SERVICE_SET,
     SUBENTRY_TYPE_BANK,
 )
@@ -135,9 +134,6 @@ class MemoryManager:
             self._hass, self._entry, subentry.subentry_id, self.max_chars
         )
 
-    async def handle_clear(self, call: ServiceCall) -> None:
-        await self.store_for_entity(call.data["entity"]).async_clear()
-
     async def handle_set(self, call: ServiceCall) -> None:
         try:
             await self.store_for_entity(call.data["entity"]).async_set(
@@ -217,12 +213,6 @@ async def async_setup_entry(
     entity_selector = bank_entity_selector()
     hass.services.async_register(
         DOMAIN,
-        SERVICE_CLEAR,
-        manager.handle_clear,
-        vol.Schema({vol.Required("entity"): entity_selector}),
-    )
-    hass.services.async_register(
-        DOMAIN,
         SERVICE_SET,
         manager.handle_set,
         vol.Schema(
@@ -233,9 +223,6 @@ async def async_setup_entry(
                 ),
             }
         ),
-    )
-    entry.async_on_unload(
-        lambda: hass.services.async_remove(DOMAIN, SERVICE_CLEAR)
     )
     entry.async_on_unload(
         lambda: hass.services.async_remove(DOMAIN, SERVICE_SET)

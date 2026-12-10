@@ -42,19 +42,9 @@
     }
   },
   "services": {
-    "clear": {
-      "name": "Clear memory bank",
-      "description": "Empties a memory bank. This cannot be undone.",
-      "fields": {
-        "entity": {
-          "name": "Memory bank",
-          "description": "The memory bank's entity."
-        }
-      }
-    },
     "set": {
       "name": "Set memory contents",
-      "description": "Replaces a memory bank's contents with the given text. Entries are separated by the section marker; the character cap is enforced.",
+      "description": "Replaces a memory bank's contents. The bank's current content is shown in its entity's \"content\" attribute: copy it, edit it, and submit the complete result. Entries are separated by the section marker and the character cap is enforced; deleting a bank deletes its memory entirely.",
       "fields": {
         "entity": {
           "name": "Memory bank",

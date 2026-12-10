@@ -145,9 +145,9 @@ async def test_clear_empties_bank(api, manager):
         llm.ToolInput(tool_name="memory_add", tool_args={"content": "durable fact"}),
         llm_context(),
     )
-    await manager.handle_clear(
-        SimpleNamespace(data={"entity": "sensor.janet_memory"})
-    )
+    await manager.store_for_call(
+        "conversation.janet_conversation_agent"
+    ).async_clear()
     second = await api.async_get_api_instance(llm_context())
     assert second.api_prompt == ""
 
@@ -176,13 +176,6 @@ def test_store_for_entity_rejects_foreign_entity(manager):
             manager.store_for_entity(bad)
 
 
-async def test_clear_service_targets_bank_entity(manager, entry):
-    store = manager.store_for_call("conversation.janet_conversation_agent")
-    await store.async_add("x")
-    await manager.handle_clear(SimpleNamespace(data={"entity": "sensor.janet_memory"}))
-    assert entry.subentries["b1"].data.get(CONTENT_FIELD, "") == ""
-
-
 async def test_set_service_targets_bank_entity(manager, entry):
     await manager.handle_set(
         SimpleNamespace(
@@ -197,4 +190,6 @@ async def test_service_rejects_unknown_bank_entity(manager):
     from homeassistant.core import ServiceValidationError
 
     with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
-        await manager.handle_clear(SimpleNamespace(data={"entity": "sensor.nope"}))
+        await manager.handle_set(
+            SimpleNamespace(data={"entity": "sensor.nope", "content": "x"})
+        )

@@ -4,7 +4,7 @@ A bank subentry creates its entity immediately (no first write required).
 State is the percentage of the character cap in use; attributes carry the
 exact numbers and the full content. The device carries the bank title, so
 renaming a bank renames the device while the entity id stays stable. The
-``clear``/``set`` services target these entities.
+``set`` targets these entities.
 """
 
 from __future__ import annotations
