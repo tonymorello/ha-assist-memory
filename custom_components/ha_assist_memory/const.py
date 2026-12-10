@@ -9,8 +9,9 @@ SUBENTRY_TYPE_BANK = "memory_bank"
 CONF_BOUND_ID = "agent_registry_id"
 CONF_AGENT_ENTITY_ID = "agent_entity_id"
 
-# Memories are a list of objects, not free text:
-# [{"id": "m1", "text": "...", "created": "...", "updated": "..."}]
+# Memories are a list of objects, not free text. Ids are short random tokens,
+# unique across the config entry:
+# [{"id": "7f3k9q", "text": "...", "created": "...", "updated": "..."}]
 CONF_MEMORIES = "memories"
 ENTRY_ID = "id"
 ENTRY_TEXT = "text"

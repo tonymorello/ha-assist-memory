@@ -188,7 +188,7 @@ async def test_banks_of_other_agents_do_not_bleed_over(api, manager):
 
 async def test_tool_write_flows_into_next_injection(api):
     instance = await api.async_get_api_instance(llm_context())
-    await tool(instance.tools, "memory_add").async_call(
+    added = await tool(instance.tools, "memory_add").async_call(
         None,
         llm.ToolInput(
             tool_name="memory_add", tool_args={"content": "wired fact", "bank": "janet"}
@@ -196,7 +196,7 @@ async def test_tool_write_flows_into_next_injection(api):
         llm_context(),
     )
     second = await api.async_get_api_instance(llm_context())
-    assert "- [m1] wired fact" in second.api_prompt
+    assert f"- [{added.data['id']}] wired fact" in second.api_prompt
 
 
 async def test_each_bank_keeps_its_own_cap(api, manager, entry):

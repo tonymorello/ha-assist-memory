@@ -8,7 +8,7 @@ text-matching:
   banks of the same agent are different subjects, and guessing one would be a
   silent mistake.
 - ``memory_update(entry_id, text)`` / ``memory_remove(entry_id)`` — the id
-  identifies the bank too, because ids are allocated across the config entry.
+  identifies the bank too, because ids are unique across the config entry.
 
 Usage guidance lives in the injected prompt (llm_api); these descriptions
 state only what the operation does.

@@ -42,16 +42,17 @@ the other, and `memory_add` requires the destination by name, because guessing
 which subject a fact belongs to is a silent mistake.
 
 - **Storage**: memories are a list of objects on the bank subentry —
-  `{"id": "m1", "text": …, "created": …, "updated": …}`. HA's own config
+  `{"id": "7f3k9q", "text": …, "created": …, "updated": …}`. HA's own config
   storage is the record, included in core backups; no separate files.
   Mutations are serialized with a lock and validated before the subentry is
-  updated. Ids are allocated across the whole entry and never reused, so
-  `m4` means one thing even when an agent holds several banks.
+  updated. Ids are short random tokens, unique across the whole entry: no
+  counter to keep in sync, and an id that is gone stays gone, so an old
+  reference in a conversation can never silently point at a different fact.
 - **Cap**: hard character limit **per bank** (default 5000, set when the bank
   is created and editable in its own dialog). Checked on the final state of
   every write — an overflowing write fails and tells the agent to consolidate
   in one operation. Nothing is ever silently truncated. The cap budgets the
-  memory text itself, not the `- [m1]` markup we render around it.
+  memory text itself, not the `- [id]` markup we render around it.
 - **Injection**: an agent with banks always gets a framing header that
   explains the sections and the ids. Each bank appears under its own name
   with a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is

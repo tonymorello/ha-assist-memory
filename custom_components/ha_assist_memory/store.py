@@ -3,13 +3,15 @@
 Memories are a **list of objects**, each with a stable id, its text, and the
 timestamps of creation and last change:
 
-    [{"id": "m1", "text": "...", "created": "...", "updated": "..."}]
+    [{"id": "7f3k9q", "text": "...", "created": "...", "updated": "..."}]
 
 The list lives in the bank's config-subentry data, which Home Assistant
 persists in its own config storage (so core backups cover it) — there is no
-separate file. Ids are allocated across the whole config entry and never
-reused, so an agent holding several banks can still cite ``m4`` unambiguously
-and the reference survives a bank being re-bound to another agent.
+separate file. Ids are random rather than counted: nothing is derived from an
+entry's position, so there is no index to keep in sync. Allocation only has to
+avoid what is already stored, and it checks every bank in the config entry, so
+an id stays unambiguous inside a merged prompt and survives a bank being
+re-bound to another agent.
 
 The character cap belongs to the bank and is checked on the final rendered
 state of every write: an overflowing write fails and tells the caller to
@@ -19,6 +21,7 @@ consolidate. Nothing is ever silently truncated.
 from __future__ import annotations
 
 import asyncio
+import secrets
 
 from homeassistant.util import dt as dt_util
 
@@ -69,7 +72,7 @@ def check_cap(rendered: str, max_chars: int, operation: str) -> None:
 
 
 def render(entries: list[dict]) -> str:
-    """The prompt and sensor view of a memory list: ``- [m1] text``."""
+    """The prompt and sensor view of a memory list: ``- [id] text``."""
     return "\n".join(
         f"- [{entry.get(ENTRY_ID, '?')}] {entry.get(ENTRY_TEXT, '')}"
         for entry in entries
@@ -79,7 +82,7 @@ def render(entries: list[dict]) -> str:
 def budget(entries: list[dict]) -> str:
     """The text a cap is measured against.
 
-    The cap budgets the memory itself, not our rendering of it: the ``- [m1]``
+    The cap budgets the memory itself, not our rendering of it: the ``- [id]``
     prefixes and timestamps are bookkeeping we add, and charging them to the
     user's stated limit would make a bank hold less than it says it does.
     """
@@ -105,13 +108,38 @@ def _now() -> str:
     return dt_util.utcnow().isoformat()
 
 
-def make_entries(entry, texts: list[str]) -> list[dict]:
-    """New memory objects with fresh, distinct ids and creation timestamps.
+# Short, random, and legible: 0/o, 1/i/l and uppercase are excluded because an
+# id gets read aloud and typed back by a model that has seen the text beside it.
+_ID_ALPHABET = "234567abcdefghjkmnpqrstuvwxyz"
+_ID_LENGTH = 6
 
-    Ids are reserved in one range: allocating them one at a time would hand
-    every entry in a batch the same id, because nothing is written between
-    them.
+
+def new_ids(entry, count: int) -> list[str]:
+    """``count`` fresh ids, unique across the whole config entry.
+
+    Random ids have no sequence to track, so the only state that matters is
+    what is already stored: the candidate is rejected if any bank in the entry
+    already uses it. Two batches drawn before either is written still differ,
+    because ids drawn in this call are reserved against the same set.
     """
+    taken = {
+        memory.get(ENTRY_ID, "")
+        for subentry in entry.subentries.values()
+        for memory in subentry.data.get(CONF_MEMORIES, [])
+    }
+    ids: list[str] = []
+    while len(ids) < count:
+        candidate = "".join(
+            secrets.choice(_ID_ALPHABET) for _ in range(_ID_LENGTH)
+        )
+        if candidate not in taken:
+            taken.add(candidate)
+            ids.append(candidate)
+    return ids
+
+
+def make_entries(entry, texts: list[str]) -> list[dict]:
+    """New memory objects with fresh, distinct ids and creation timestamps."""
     stamp = _now()
     return [
         {
@@ -120,22 +148,8 @@ def make_entries(entry, texts: list[str]) -> list[dict]:
             ENTRY_CREATED: stamp,
             ENTRY_UPDATED: stamp,
         }
-        for entry_id, text in zip(_id_range(entry, len(texts)), texts)
+        for entry_id, text in zip(new_ids(entry, len(texts)), texts)
     ]
-
-
-def _id_range(entry, count: int) -> list[str]:
-    """``count`` fresh ids, unique across the whole config entry."""
-    used = {
-        memory.get(ENTRY_ID, "")
-        for subentry in entry.subentries.values()
-        for memory in subentry.data.get(CONF_MEMORIES, [])
-    }
-    try:
-        highest = max(int(value[1:]) for value in used if value[1:].isdigit())
-    except ValueError:
-        highest = 0
-    return [f"m{index}" for index in range(highest + 1, highest + 1 + count)]
 
 
 def upgrade_bank(hass, entry, subentry) -> None:
@@ -152,19 +166,7 @@ def upgrade_bank(hass, entry, subentry) -> None:
 
     memories = subentry.data.get(CONF_MEMORIES)
     if memories is None:
-        stamp = _now()
-        memories = [
-            {
-                ENTRY_ID: entry_id,
-                ENTRY_TEXT: text,
-                ENTRY_CREATED: stamp,
-                ENTRY_UPDATED: stamp,
-            }
-            for entry_id, text in zip(
-                _id_range(entry, len(texts_from_input(legacy_text or ""))),
-                texts_from_input(legacy_text or ""),
-            )
-        ]
+        memories = make_entries(entry, texts_from_input(legacy_text or ""))
 
     data = {
         key: value

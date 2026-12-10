@@ -1,5 +1,7 @@
 """Tests for the memory store: structured entries, per-bank caps, upgrades."""
 
+import re
+
 import pytest
 
 from conftest import FakeEntry, make_bank
@@ -21,10 +23,17 @@ from ha_assist_memory.store import (
     MemoryStoreError,
     bank_max_chars,
     check_cap,
+    new_ids,
     render,
     upgrade_bank,
     upgrade_entry_options,
 )
+
+
+def assert_valid_id(value: str) -> None:
+    """An id is a short random token from an alphabet with no look-alikes."""
+    assert re.fullmatch(r"[2-9a-z]{6}", value), value
+    assert not any(c in value for c in "01oil")
 
 
 async def test_empty_bank_has_no_entries(store):
@@ -34,7 +43,7 @@ async def test_empty_bank_has_no_entries(store):
 
 async def test_add_returns_a_structured_entry(store, bank):
     entry = await store.async_add("User prefers concise answers.")
-    assert entry[ENTRY_ID] == "m1"
+    assert_valid_id(entry[ENTRY_ID])
     assert entry[ENTRY_TEXT] == "User prefers concise answers."
     assert entry[ENTRY_CREATED] == entry[ENTRY_UPDATED]
     assert bank.data[CONF_MEMORIES] == [entry]
@@ -47,14 +56,24 @@ async def test_add_strips_and_rejects_empty(store):
         await store.async_add("   ")
 
 
-async def test_entries_are_numbered_in_order(store):
+async def test_ids_are_random_and_distinct(store):
     first = await store.async_add("one")
     second = await store.async_add("two")
-    assert (first[ENTRY_ID], second[ENTRY_ID]) == ("m1", "m2")
-    assert store.rendered() == "- [m1] one\n- [m2] two"
+    assert_valid_id(first[ENTRY_ID])
+    assert_valid_id(second[ENTRY_ID])
+    assert first[ENTRY_ID] != second[ENTRY_ID]
 
 
-async def test_ids_are_unique_across_banks_and_never_reused(hass_stub):
+async def test_rendering_labels_entries_by_id(store):
+    first = await store.async_add("one")
+    second = await store.async_add("two")
+    # Insertion order is the display order; the id is only an address.
+    assert store.rendered() == (
+        f"- [{first[ENTRY_ID]}] one\n- [{second[ENTRY_ID]}] two"
+    )
+
+
+async def test_ids_are_unique_across_banks_of_one_entry(hass_stub):
     entry = FakeEntry(
         subentries={
             "b1": make_bank("b1", cap=200),
@@ -64,12 +83,18 @@ async def test_ids_are_unique_across_banks_and_never_reused(hass_stub):
     janet = MemoryStore(hass_stub, entry, "b1")
     household = MemoryStore(hass_stub, entry, "b2")
 
-    assert (await janet.async_add("for janet"))[ENTRY_ID] == "m1"
-    assert (await household.async_add("for the household"))[ENTRY_ID] == "m2"
+    first = (await janet.async_add("for janet"))[ENTRY_ID]
+    second = (await household.async_add("for the household"))[ENTRY_ID]
+    assert_valid_id(first)
+    assert_valid_id(second)
+    assert len({first, second}) == 2
 
-    # Deleting an entry must not free its number for something else.
-    await janet.async_remove("m1")
-    assert (await janet.async_add("a different fact"))[ENTRY_ID] == "m3"
+    # A removed id is gone: nothing new can take it, so a stale reference in an
+    # old conversation never silently points at a different fact.
+    await janet.async_remove(first)
+    replacement = (await janet.async_add("a different fact"))[ENTRY_ID]
+    assert_valid_id(replacement)
+    assert replacement not in {first, second}
 
 
 async def test_add_respects_the_bank_cap(store, bank):
@@ -82,7 +107,9 @@ async def test_add_respects_the_bank_cap(store, bank):
 
 async def test_update_keeps_id_and_bumps_timestamp(store):
     created = await store.async_add("Janet wakes on the word Janet")
-    updated = await store.async_update("m1", "Janet wakes on a trained wake word")
+    updated = await store.async_update(
+        created[ENTRY_ID], "Janet wakes on a trained wake word"
+    )
     assert updated[ENTRY_ID] == created[ENTRY_ID]
     assert updated[ENTRY_CREATED] == created[ENTRY_CREATED]
     assert updated[ENTRY_TEXT] == "Janet wakes on a trained wake word"
@@ -90,35 +117,35 @@ async def test_update_keeps_id_and_bumps_timestamp(store):
 
 
 async def test_update_unknown_id_raises(store):
-    with pytest.raises(MemoryStoreError, match="No memory entry with id 'm9'"):
-        await store.async_update("m9", "anything")
+    with pytest.raises(MemoryStoreError, match="No memory entry with id 'zzzzzz'"):
+        await store.async_update("zzzzzz", "anything")
 
 
 async def test_update_rejects_empty_text(store):
-    await store.async_add("fact")
+    known = await store.async_add("fact")
     with pytest.raises(MemoryStoreError, match="must not be empty"):
-        await store.async_update("m1", "  ")
+        await store.async_update(known[ENTRY_ID], "  ")
 
 
 async def test_update_respects_the_bank_cap(store):
-    await store.async_add("short")
+    known = await store.async_add("short")
     with pytest.raises(MemoryStoreError, match="Memory is full"):
-        await store.async_update("m1", "z" * 250)
+        await store.async_update(known[ENTRY_ID], "z" * 250)
     assert store.entries()[0][ENTRY_TEXT] == "short"
 
 
 async def test_removes_by_id(store):
-    await store.async_add("keep me")
-    await store.async_add("drop me")
-    kept = await store.async_remove("m2")
+    keep = await store.async_add("keep me")
+    drop = await store.async_add("drop me")
+    kept = await store.async_remove(drop[ENTRY_ID])
     assert [entry[ENTRY_TEXT] for entry in kept] == ["keep me"]
-    assert store.rendered() == "- [m1] keep me"
+    assert store.rendered() == f"- [{keep[ENTRY_ID]}] keep me"
 
 
 async def test_remove_unknown_id_raises(store):
     await store.async_add("fact")
-    with pytest.raises(MemoryStoreError, match="No memory entry with id 'm4'"):
-        await store.async_remove("m4")
+    with pytest.raises(MemoryStoreError, match="No memory entry with id 'zzzzzz'"):
+        await store.async_remove("zzzzzz")
     assert len(store.entries()) == 1
 
 
@@ -132,8 +159,10 @@ async def test_replace_all_splits_lines_into_entries(store):
         "second fact",
         "third fact",
     ]
-    # The earlier entry took m1, and a deleted id is never handed out again.
-    assert [entry[ENTRY_ID] for entry in memories] == ["m2", "m3", "m4"]
+    # A rewrite allocates fresh ids; nothing is numbered or reused.
+    assert len({entry[ENTRY_ID] for entry in memories}) == 3
+    for entry in memories:
+        assert_valid_id(entry[ENTRY_ID])
 
 
 async def test_replace_all_honors_the_section_marker(store):
@@ -203,8 +232,21 @@ def test_bank_without_a_cap_gets_the_default():
 
 def test_render_shows_ids_for_addressing():
     assert render(
-        [{ENTRY_ID: "m1", ENTRY_TEXT: "one"}, {ENTRY_ID: "m7", ENTRY_TEXT: "two"}]
-    ) == "- [m1] one\n- [m7] two"
+        [
+            {ENTRY_ID: "7f3k9q", ENTRY_TEXT: "one"},
+            {ENTRY_ID: "kq2x4v", ENTRY_TEXT: "two"},
+        ]
+    ) == "- [7f3k9q] one\n- [kq2x4v] two"
+
+
+def test_new_ids_never_repeat_within_one_draw():
+    """A batch drawn before any of it is stored must not repeat itself."""
+    from conftest import FakeEntry
+
+    entry = FakeEntry(subentries={"b1": make_bank("b1")})
+    ids = new_ids(entry, 50)
+    assert len(set(ids)) == 50
+    assert all(re.fullmatch(r"[2-9a-z]{6}", i) for i in ids)
 
 
 def test_check_cap_is_the_shared_enforcer():
@@ -223,14 +265,17 @@ async def test_upgrade_turns_flat_content_into_entries(hass_stub):
 
     memories = bank.data[CONF_MEMORIES]
     assert [memory[ENTRY_TEXT] for memory in memories] == ["first fact", "second fact"]
-    assert [memory[ENTRY_ID] for memory in memories] == ["m1", "m2"]
+    assert len({memory[ENTRY_ID] for memory in memories}) == 2
+    for memory in memories:
+        assert_valid_id(memory[ENTRY_ID])
     assert LEGACY_CONTENT_FIELD not in bank.data
     # The upgraded bank is usable through the normal store interface.
     store = MemoryStore(hass_stub, entry, "b1")
-    assert store.find("m2")[ENTRY_TEXT] == "second fact"
+    second = memories[1][ENTRY_ID]
+    assert store.find(second)[ENTRY_TEXT] == "second fact"
 
 
-async def test_upgrade_continues_ids_across_banks(hass_stub):
+async def test_upgrade_allocates_distinct_ids_across_banks(hass_stub):
     first = make_bank("b1", data={CONF_BOUND_ID: "r1", LEGACY_CONTENT_FIELD: "a\nb"})
     second = make_bank(
         "b2", bound_id="r2", title="household", data={CONF_BOUND_ID: "r2", LEGACY_CONTENT_FIELD: "c"}
@@ -239,8 +284,13 @@ async def test_upgrade_continues_ids_across_banks(hass_stub):
     upgrade_bank(hass_stub, entry, first)
     upgrade_bank(hass_stub, entry, second)
 
-    assert [m[ENTRY_ID] for m in first.data[CONF_MEMORIES]] == ["m1", "m2"]
-    assert [m[ENTRY_ID] for m in second.data[CONF_MEMORIES]] == ["m3"]
+    # Two banks upgraded in the same entry must not hand out the same id twice:
+    # the second reads storage that already holds the first.
+    upgraded = [m[ENTRY_ID] for m in first.data[CONF_MEMORIES]] + [
+        m[ENTRY_ID] for m in second.data[CONF_MEMORIES]
+    ]
+    assert len(upgraded) == 3
+    assert len(set(upgraded)) == 3
 
 
 async def test_upgrade_moves_the_retired_entry_cap_to_the_bank(hass_stub):

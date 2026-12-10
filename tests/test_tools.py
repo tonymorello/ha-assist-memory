@@ -1,5 +1,7 @@
 """Tests for the memory write tools: named banks and id-addressed entries."""
 
+import re
+
 import pytest
 
 from conftest import FakeEntry, make_bank
@@ -65,7 +67,8 @@ async def test_add_requires_a_bank_and_reports_the_new_id(
         llm_context,
     )
     assert result.error is False
-    assert result.data["id"] == "m1"
+    new_id = result.data["id"]
+    assert re.fullmatch(r"[2-9a-z]{6}", new_id), new_id
     assert result.data["usage"] == "31/100 characters used in 'janet'."
     assert stores[0].entries()[0]["text"] == "house rule: lights off after 10"
     assert stores[1].entries() == []
@@ -132,21 +135,26 @@ async def test_add_over_cap_returns_the_consolidation_hint(
 async def test_update_and_remove_find_the_right_bank(
     tools, tool_input, llm_context, stores
 ):
-    await tool(tools, "memory_add").async_call(
+    personal = await tool(tools, "memory_add").async_call(
         None,
         tool_input("memory_add", {"content": "wake word is Janet", "bank": "janet"}),
         llm_context,
     )
-    await tool(tools, "memory_add").async_call(
+    shared = await tool(tools, "memory_add").async_call(
         None,
         tool_input("memory_add", {"content": "bins go out Wednesday", "bank": "household"},),
         llm_context,
     )
+    # The two banks share one id space, so these ids differ.
+    assert personal.data["id"] != shared.data["id"]
 
-    # m2 lives in the second bank; the id is enough to find it.
+    # The id alone is enough to find the entry in the second bank.
     updated = await tool(tools, "memory_update").async_call(
         None,
-        tool_input("memory_update", {"entry_id": "m2", "text": "bins go out Thursday"}),
+        tool_input(
+            "memory_update",
+            {"entry_id": shared.data["id"], "text": "bins go out Thursday"},
+        ),
         llm_context,
     )
     assert updated.error is False
@@ -154,7 +162,9 @@ async def test_update_and_remove_find_the_right_bank(
     assert stores[0].entries()[0]["text"] == "wake word is Janet"
 
     removed = await tool(tools, "memory_remove").async_call(
-        None, tool_input("memory_remove", {"entry_id": "m1"}), llm_context
+        None,
+        tool_input("memory_remove", {"entry_id": personal.data["id"]}),
+        llm_context,
     )
     assert removed.error is False
     assert stores[0].entries() == []
@@ -163,18 +173,19 @@ async def test_update_and_remove_find_the_right_bank(
 
 
 async def test_unknown_entry_id_lists_what_exists(tools, tool_input, llm_context, stores):
-    await tool(tools, "memory_add").async_call(
+    known = await tool(tools, "memory_add").async_call(
         None,
         tool_input("memory_add", {"content": "a known fact", "bank": "janet"}),
         llm_context,
     )
     result = await tool(tools, "memory_update").async_call(
         None,
-        tool_input("memory_update", {"entry_id": "m9", "text": "anything"}),
+        tool_input("memory_update", {"entry_id": "zzzzzz", "text": "anything"}),
         llm_context,
     )
     assert result.error is True
-    assert "Known entries: m1" in result.data["message"]
+    # The agent is told what exists rather than left to guess again.
+    assert f"Known entries: {known.data['id']}" in result.data["message"]
 
 
 async def test_no_bank_at_all_explains_itself(hass_stub, tool_input, llm_context):

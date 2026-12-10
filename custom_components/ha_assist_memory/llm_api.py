@@ -20,8 +20,9 @@ _PROMPT_HEADER = (
     "memory bank. Treat them as known context. They remain valid unless "
     "corrected or removed with the memory tools. Keep memory to short "
     "declarative facts worth remembering across conversations — not moods, not "
-    "one-off details. Each entry has an id (such as m3) for memory_update and "
-    "memory_remove; memory_add takes the name of the bank to write to."
+    "one-off details. Each entry is addressed by the id in brackets, used with "
+    "memory_update and memory_remove; memory_add takes the name of the bank to "
+    "write to."
 )
 
 _EMPTY_BANK = (
