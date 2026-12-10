@@ -61,6 +61,25 @@ class MemoryStore:
         entries = [entry.strip() for entry in text.split(ENTRY_SEPARATOR)]
         return ENTRY_SEPARATOR.join(entry for entry in entries if entry)
 
+    @staticmethod
+    def _normalize_human(text: str) -> str:
+        """Normalize human input without requiring the section marker.
+
+        If the marker is present, it is honored as the separator. Otherwise
+        each non-empty line becomes its own entry — the way people naturally
+        write a list. Control characters are dropped; entries are trimmed.
+        """
+        cleaned = "".join(
+            ch for ch in text if ch == "\n" or ch >= " "
+        )
+        if "§" in cleaned:
+            entries = [
+                entry.strip() for entry in cleaned.split("§") if entry.strip()
+            ]
+            return ENTRY_SEPARATOR.join(entries)
+        entries = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        return ENTRY_SEPARATOR.join(entries)
+
     def _check_cap(self, candidate: str, operation: str) -> None:
         if len(candidate) > self.max_chars:
             raise MemoryStoreError(
@@ -83,7 +102,7 @@ class MemoryStore:
 
     async def async_set(self, content: str) -> None:
         """Replace the whole memory contents (human edit path)."""
-        candidate = self._normalize(content)
+        candidate = self._normalize_human(content)
         self._check_cap(candidate, "set")
         async with self._lock:
             await asyncio.to_thread(self._write_sync, candidate)

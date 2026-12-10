@@ -112,6 +112,26 @@ async def test_set_respects_cap(store):
         await store.async_set("x" * 201)
 
 
+async def test_set_splits_plain_lines_into_entries(store):
+    await store.async_set(
+        "first fact\n\n  second fact  \n\t\nthird fact"
+    )
+    assert await store.async_read() == (
+        f"first fact{ENTRY_SEPARATOR}second fact{ENTRY_SEPARATOR}third fact"
+    )
+
+
+async def test_set_marker_wins_over_line_splitting(store):
+    await store.async_set(f"one § two\nthree")
+    # § present: the newline inside the second entry is kept as one entry
+    assert await store.async_read() == f"one § two\nthree".replace(" § ", ENTRY_SEPARATOR)
+
+
+async def test_set_drops_control_characters(store):
+    await store.async_set("fact\x00with\x01controls\r\nnext line")
+    assert await store.async_read() == f"factwithcontrols{ENTRY_SEPARATOR}next line"
+
+
 async def test_mutation_hooks_fire(store):
     fired = []
     store.on_change = lambda: fired.append(1)
