@@ -233,7 +233,7 @@ async def async_setup_entry(
             signature = current
             register_services(hass, entry, manager)
 
-    entry.async_add_listener(on_entry_change)
+    entry.async_on_unload(entry.add_update_listener(on_entry_change))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
