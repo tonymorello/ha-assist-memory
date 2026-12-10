@@ -312,7 +312,7 @@ async def test_knowledge_entries_stay_out_of_the_prompt_but_are_named(api, manag
     assert "The paper mill shift schedule rotates on Fridays" not in instance.api_prompt
     # Naming the bank is the point: an agent that does not know it exists
     # will not search it.
-    assert '- "household": 1 entries' in instance.api_prompt
+    assert '- "household" (1 entry)' in instance.api_prompt
     assert "memory_search" in instance.api_prompt
 
 
@@ -345,7 +345,7 @@ async def test_retyping_a_bank_moves_its_entries_out_of_the_prompt(api, manager,
         llm_context("litellm", agent_id="conversation.janet_conversation_agent")
     )
     assert "A fact that was operational" not in second.api_prompt
-    assert '- "janet": 1 entries' in second.api_prompt
+    assert '- "janet" (1 entry)' in second.api_prompt
     assert store.entries()[0]["id"] == written["id"]
 
 
@@ -362,7 +362,7 @@ async def test_a_knowledge_only_agent_is_told_what_to_search(api, manager, entry
     # The knowledge bank contributes no section of its own; its other banks
     # still get theirs, which is what the type is meant to change.
     assert "## Bank: janet" not in instance.api_prompt
-    assert '- "janet": 1 entries' in instance.api_prompt
+    assert '- "janet" (1 entry)' in instance.api_prompt
     # The tools still work: knowledge is editable by id, as anything else is.
     assert "memory_search" in {t.name for t in instance.tools}
 
@@ -386,8 +386,10 @@ async def test_an_empty_knowledge_bank_is_offered_as_a_place_to_write(api, entry
     instance = await api.async_get_api_instance(
         llm_context("litellm", agent_id="conversation.janet_conversation_agent")
     )
-    assert '- "household": empty' in instance.api_prompt
-    assert 'bank="household"' in instance.api_prompt
+    assert '- "household" (empty)' in instance.api_prompt
+    # The invitation to write is stated once, in the header, for every empty
+    # bank rather than rewritten per line.
+    assert "A bank marked empty is yours to fill" in instance.api_prompt
 
 
 @NO_AGENT_ID
@@ -404,7 +406,7 @@ async def test_an_empty_operational_bank_is_listed_next_to_a_filled_one(
     prompt = instance.api_prompt
     assert "## Bank: janet (empty)" not in prompt
     assert "## Bank: household (empty)" in prompt
-    assert 'memory_add(content, bank="household")' in prompt
+    assert "write facts here with memory_add" in prompt
 
 
 @NO_AGENT_ID
@@ -418,8 +420,10 @@ async def test_the_prompt_tells_the_agent_how_to_review_a_knowledge_bank(
     instance = await api.async_get_api_instance(
         llm_context("litellm", agent_id="conversation.janet_conversation_agent")
     )
-    assert 'memory_list(bank="household")' in instance.api_prompt
-    assert "memory_move" in instance.api_prompt
+    # Tool usage appears once for the whole list, not once per bank.
+    assert instance.api_prompt.count("memory_list(") == 1
+    assert instance.api_prompt.count("memory_search(") == 1
+    assert '- "household" (1 entry)' in instance.api_prompt
 
 
 @NO_AGENT_ID

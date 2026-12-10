@@ -31,35 +31,36 @@ _PROMPT_HEADER = (
     "to have room."
 )
 
-# An empty bank is stated as a place to write, not merely as nothing: the
-# point of listing it is that the agent can use it.
+# An empty bank is stated as a place to write, not merely as nothing: the point
+# of listing it is that the agent can use it. How memory_add works is stated
+# once in the header, not repeated per bank.
 _EMPTY_BANK_SECTION = (
-    "## Bank: {title} (empty)\n"
-    "Nothing stored yet. Store facts here with memory_add(content, "
-    'bank="{title}").'
+    "## Bank: {title} (empty)\nNothing stored yet — write facts here with "
+    "memory_add."
 )
 
 # Naming a knowledge bank is the whole point: an agent that does not know a
-# bank exists will neither search it nor write to it. The count says whether a
-# search is worth trying; an empty one is still listed, because the invitation
-# to store something is the useful part.
+# bank exists will neither search it nor write to it. The list states only what
+# exists and how much of it; the two ways of reading it are said once below the
+# list instead of repeated on every line, because the same calls apply to all
+# of them.
 _KNOWLEDGE_POINTER = (
     "## Knowledge banks (not shown)\n"
     "{entries}\n"
-    "These hold facts worth having but not carrying in every turn. Find "
-    'specific ones with memory_search(query), or memory_list(bank="…") for '
-    "everything in one, so you can review and tidy it. The ids those return "
-    "work with memory_update, memory_remove, and memory_move."
+    "These hold facts worth having but not carrying in every turn. Read one "
+    'bank in full with memory_list(bank="<name>"), or find specific facts '
+    "with memory_search(query). The ids either returns address entries exactly "
+    "as the ones above do."
 )
 
-_KNOWLEDGE_LINE = (
-    '- "{title}": {count} entries — memory_search(query), or '
-    'memory_list(bank="{title}") to read them all'
-)
-_KNOWLEDGE_EMPTY_LINE = (
-    '- "{title}": empty — store facts here with memory_add(content, '
-    'bank="{title}")'
-)
+_KNOWLEDGE_LINE = '- "{title}" ({count})'
+_KNOWLEDGE_EMPTY_LINE = '- "{title}" (empty)'
+
+
+def count_phrase(count: int) -> str:
+    """'3 entries' / '1 entry' — an agent reads this to decide if a search is
+    worth trying, and a wrong plural is a small lie about the same thing."""
+    return f"{count} entries" if count != 1 else "1 entry"
 
 
 def bank_section(store) -> str:
@@ -72,12 +73,12 @@ def bank_section(store) -> str:
 
 
 def knowledge_pointer(stores) -> str:
-    """One line per knowledge bank: what it is called, and what is in it."""
+    """One line per knowledge bank: its name, and how much it holds."""
     lines = []
     for store in stores:
         count = len(store.entries())
         lines.append(
-            _KNOWLEDGE_LINE.format(title=store.title, count=count)
+            _KNOWLEDGE_LINE.format(title=store.title, count=count_phrase(count))
             if count
             else _KNOWLEDGE_EMPTY_LINE.format(title=store.title)
         )
