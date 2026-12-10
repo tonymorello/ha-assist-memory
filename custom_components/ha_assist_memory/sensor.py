@@ -46,10 +46,47 @@ async def async_setup_entry(
             hass, manager, entry.entry_id, subentry_id, title
         )
         entities[subentry_id] = entity
-        async_add_entities([entity])
+        async_add_entities([entity], config_subentry_id=subentry_id)
+
+    def ensure_link(subentry_id: str) -> None:
+        """Attach an already-registered entity (and its device) to the bank.
+
+        Entities registered before subentry linking existed stay grouped
+        under "devices that don't belong to a subentry"; the UI groups them
+        under the bank only once linked.
+        """
+        ent_reg = er.async_get(hass)
+        entity_id = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}-{subentry_id}"
+        )
+        if entity_id is None:
+            return
+        reg_entry = ent_reg.async_get(entity_id)
+        if reg_entry is None or reg_entry.config_subentry_id == subentry_id:
+            return
+        ent_reg.async_update_entity(entity_id, config_subentry_id=subentry_id)
+        if reg_entry.device_id:
+            dev_reg = dr.async_get(hass)
+            dev_reg.async_update_device(
+                reg_entry.device_id, add_config_subentry_id=subentry_id
+            )
 
     for subentry_id, subentry in bank_subentries(entry).items():
-        add_bank(subentry_id, subentry.title)
+        if subentry_id in entities:
+            continue
+        registered = er.async_get(hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}-{subentry_id}"
+        )
+        if registered is not None:
+            # Registry already knows this bank entity: adopt it and link it.
+            entity = MemoryBankEntity(
+                hass, manager, entry.entry_id, subentry_id, subentry.title
+            )
+            entities[subentry_id] = entity
+            async_add_entities([entity], config_subentry_id=subentry_id)
+        else:
+            add_bank(subentry_id, subentry.title)
+        ensure_link(subentry_id)
 
     async def on_entry_update(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
         """Banks added/renamed/removed in the UI: reconcile entities."""
@@ -57,6 +94,7 @@ async def async_setup_entry(
         for subentry_id, subentry in current.items():
             if subentry_id in entities:
                 entities[subentry_id].async_update_bank(subentry.title)
+                ensure_link(subentry_id)
                 hass.async_create_task(entities[subentry_id].async_refresh_now())
             else:
                 add_bank(subentry_id, subentry.title)
