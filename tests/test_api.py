@@ -35,10 +35,26 @@ def bank(subentry_id, bound_id, storage_key):
 
 @pytest.fixture
 def hass_config(tmp_path):
+    events = []
+
+    def fire(name, payload=None):
+        events.append((name, payload))
+
+    fire.events = events
+
+    async def executor_job(job, *args):
+        return job(*args)
+
     return SimpleNamespace(
         config=SimpleNamespace(config_dir=str(tmp_path)),
-        bus=SimpleNamespace(async_fire=lambda *args: None),
+        bus=SimpleNamespace(async_fire=fire),
+        async_add_executor_job=executor_job,
     )
+
+
+@pytest.fixture
+def events(hass_config):
+    return hass_config.bus.async_fire.events
 
 
 @pytest.fixture
@@ -175,3 +191,31 @@ async def test_clear_empties_bank(api, manager):
     await manager.async_clear("janet")
     second = await api.async_get_api_instance(llm_context())
     assert second.api_prompt == ""
+
+
+async def test_deleting_a_bank_deletes_its_folder(manager, tmp_path, events):
+    await manager.store_for_call("conversation.sylph_agent").async_add("sylph fact")
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("fact to forget")
+    await manager.async_setup_banks()
+    assert (tmp_path / "memory" / "janet").is_dir()
+
+    # UI delete removes the subentry; the entry update listener syncs.
+    manager._entry.subentries.pop("b1")
+    await manager.sync_bank_deletions()
+
+    assert not (tmp_path / "memory" / "janet").exists()
+    assert (tmp_path / "memory" / "sylph").exists()
+    assert manager.store_for_call("conversation.janet_conversation_agent") is None
+    assert ("ha_assist_memory_updated", {"scope": "janet", "deleted": True}) in events
+
+
+async def test_shared_folder_survives_other_bank(manager, tmp_path):
+    # Two banks on one folder: deleting one leaves the data for the other.
+    manager._entry.subentries["b3"] = bank("b3", "rid-janet-clone", "janet")
+    store = manager.store_for_call("conversation.janet_conversation_agent")
+    await store.async_add("shared fact")
+    await manager.async_setup_banks()
+    manager._entry.subentries.pop("b1")
+    await manager.sync_bank_deletions()
+    assert (tmp_path / "memory" / "janet").is_dir()

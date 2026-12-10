@@ -92,11 +92,26 @@ async def async_setup_entry(
         scope = event.data.get("scope")
         if not scope:
             return
+        if event.data.get("deleted"):
+            remove_scope(scope)
+            return
         if scope not in entities:
             add_scope(scope)
             return
         sensor = entities[scope]
         hass.async_create_task(sensor.async_refresh_now())
+
+    def remove_scope(scope: str) -> None:
+        """Drop the sensor entity and its device when the folder is gone."""
+        entities.pop(scope, None)
+        ent_reg = er.async_get(hass)
+        entity_id = ent_reg.async_get_entity_id(DOMAIN, "sensor", f"{entry.entry_id}-{scope}")
+        if entity_id:
+            ent_reg.async_remove(entity_id)
+        dev_reg = dr.async_get(hass)
+        device = dev_reg.async_get_device(identifiers={(DOMAIN, scope)})
+        if device is not None:
+            dev_reg.async_remove_device(device.id)
 
     unsub = hass.bus.async_listen(EVENT_MEMORY_UPDATED, on_memory_updated)
     entry.async_on_unload(unsub)

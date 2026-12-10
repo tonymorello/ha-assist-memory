@@ -31,9 +31,11 @@ all-or-nothing: selecting **Memory Management** gives the agent its memory
 Bank assignment stores the agent's **immutable entity-registry id**, so
 renaming the agent, renaming the bank, or moving the agent to a different
 conversation integration never breaks the link — the bank's storage folder
-is fixed at creation and independent of every label. Agents with the API
-selected but no bank get tools that explain how to add one; providers that
-don't pass an entity identity get no memory.
+is fixed at creation and independent of every label. **Deleting a bank
+deletes its folder** (destructive — nightly backups are the recovery path);
+if two banks happen to share a folder, only the last deletion removes it.
+Agents with the API selected but no bank get tools that explain how to add
+one; providers that don't pass an entity identity get no memory.
 
 - **Storage**: `<config>/memory/<bank>/MEMORY.md`, named once at bank
   creation, created on first write. Entries separated by `§`, written

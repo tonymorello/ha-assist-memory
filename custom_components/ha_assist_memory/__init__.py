@@ -18,6 +18,7 @@ services manage files by folder name.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -55,6 +56,43 @@ class MemoryManager:
         self._entry = entry
         self._base_dir = Path(hass.config.config_dir) / MEMORY_DIR_NAME
         self._stores: dict[str, MemoryStore] = {}
+        self._bank_keys: set[str] = set()
+
+    @staticmethod
+    def live_bank_keys(entry: ConfigEntry) -> set[str]:
+        """Storage keys still referenced by an existing bank."""
+        return {
+            subentry.data[CONF_STORAGE_KEY]
+            for subentry in entry.subentries.values()
+            if subentry.subentry_type == SUBENTRY_TYPE_BANK
+            and subentry.data.get(CONF_STORAGE_KEY)
+        }
+
+    async def sync_bank_deletions(self) -> None:
+        """Delete folders of banks that no longer exist (update listener).
+
+        Deleting a bank deletes its memory: folders no longer referenced by
+        any bank are removed; a folder still shared by another bank stays.
+        """
+        live = self.live_bank_keys(self._entry)
+        for scope in self._bank_keys - live:
+            await self.async_delete_scope(scope)
+        self._bank_keys = live
+
+    async def async_delete_scope(self, scope: str) -> None:
+        """Remove one scope's directory and its store, and notify sensors."""
+        target = self._base_dir / scope
+
+        def _remove() -> None:
+            if target.is_dir():
+                shutil.rmtree(target, ignore_errors=True)
+
+        await self._hass.async_add_executor_job(_remove)
+        self._stores.pop(scope, None)
+        self._hass.bus.async_fire(EVENT_MEMORY_UPDATED, {"scope": scope, "deleted": True})
+
+    async def async_setup_banks(self) -> None:
+        self._bank_keys = self.live_bank_keys(self._entry)
 
     @property
     def base_dir(self) -> Path:
@@ -142,6 +180,16 @@ async def async_setup_entry(
     unregister: Callable[[], None] = llm.async_register_api(hass, api)
     entry.async_on_unload(unregister)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
+
+    # Deleting a bank deletes its memory folder (if no other bank shares it).
+    await manager.async_setup_banks()
+
+    async def async_on_entry_update(
+        hass: HomeAssistant, config_entry: ConfigEntry
+    ) -> None:
+        await manager.sync_bank_deletions()
+
+    entry.async_on_unload(entry.add_update_listener(async_on_entry_update))
 
     async def handle_clear(call: ServiceCall) -> None:
         await manager.async_clear(call.data["scope"])
