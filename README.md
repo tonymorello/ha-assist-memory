@@ -60,6 +60,18 @@ context, which carries the integration, not the subentry.
 4. The agent now begins every turn knowing what you put in its memory, and
    can update it when it learns something durable.
 
+## Observability
+
+- **Sensors**: one diagnostic sensor per memory scope —
+  `sensor.<scope>_memory_usage` shows the percentage of the character cap in
+  use, with `used_chars`, `max_chars`, `entries`, and the file path as
+  attributes. Sensors appear automatically when a scope gets its first write
+  and refresh immediately on every mutation, so they are alert/dashboard
+  ready (e.g. notify when Janet's memory passes 80%).
+- **Service**: `ha_assist_memory.clear` empties one scope's file
+  (`{"scope": "local_openai_compatible"}`). Destructive and irreversible —
+  the file itself is your backup surface.
+
 ## Notes
 
 - Write facts as short declarative statements ("User prefers concise

@@ -1,0 +1,13 @@
+clear:
+  name: Clear memory scope
+  description: Empties one agent's memory file. This cannot be undone.
+  fields:
+    scope:
+      name: Scope
+      description: >-
+        Name of the memory scope (the directory under the memory folder, e.g.
+        the conversation integration domain).
+      required: true
+      example: local_openai_compatible
+      selector:
+        text:

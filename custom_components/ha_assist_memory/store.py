@@ -27,6 +27,8 @@ class MemoryStore:
         self._path = path
         self._lock = asyncio.Lock()
         self.max_chars = max_chars
+        # Optional callback invoked after every successful mutation.
+        self.on_change = None
 
     @property
     def path(self) -> Path:
@@ -72,6 +74,13 @@ class MemoryStore:
         async with self._lock:
             return await asyncio.to_thread(self._read_sync)
 
+    async def async_clear(self) -> None:
+        """Empty the memory file (destructive)."""
+        async with self._lock:
+            await asyncio.to_thread(self._write_sync, "")
+        if self.on_change:
+            self.on_change()
+
     async def async_add(self, content: str) -> str:
         """Append a new entry. Returns the resulting memory contents."""
         entry = content.strip()
@@ -84,6 +93,8 @@ class MemoryStore:
             )
             self._check_cap(candidate, "add")
             await asyncio.to_thread(self._write_sync, candidate)
+            if self.on_change:
+                self.on_change()
             return candidate
 
     async def async_replace(self, old_text: str, new_text: str) -> str:
@@ -112,6 +123,8 @@ class MemoryStore:
             candidate = self._normalize(current.replace(old, new))
             self._check_cap(candidate, "replace")
             await asyncio.to_thread(self._write_sync, candidate)
+            if self.on_change:
+                self.on_change()
             return candidate
 
     async def async_remove(self, old_text: str) -> str:
@@ -134,4 +147,6 @@ class MemoryStore:
                 )
             candidate = self._normalize(current.replace(old, ""))
             await asyncio.to_thread(self._write_sync, candidate)
+            if self.on_change:
+                self.on_change()
             return candidate

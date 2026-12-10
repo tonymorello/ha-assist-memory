@@ -19,7 +19,10 @@ class FakeEntry:
 
 @pytest.fixture
 def hass_config(tmp_path):
-    return SimpleNamespace(config=SimpleNamespace(config_dir=str(tmp_path)))
+    return SimpleNamespace(
+        config=SimpleNamespace(config_dir=str(tmp_path)),
+        bus=SimpleNamespace(async_fire=lambda *args: None),
+    )
 
 
 @pytest.fixture
@@ -109,3 +112,16 @@ async def test_options_override_cap_and_sync_store(api, manager, entry):
     assert store.max_chars == 1200
     with pytest.raises(MemoryStoreError, match="Memory is full"):
         await store.async_add("q" * 1300)
+
+
+async def test_clear_empties_scope(api, manager):
+    instance = await api.async_get_api_instance(llm_context())
+    add_tool = next(t for t in instance.tools if t.name == "memory_add")
+    await add_tool.async_call(
+        None,
+        llm.ToolInput(tool_name="memory_add", tool_args={"content": "durable fact"}),
+        llm_context(),
+    )
+    await manager.async_clear("local_openai_compatible")
+    second = await api.async_get_api_instance(llm_context())
+    assert second.api_prompt == ""

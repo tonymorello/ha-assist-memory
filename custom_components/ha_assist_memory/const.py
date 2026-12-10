@@ -9,3 +9,6 @@ DEFAULT_MAX_CHARS = 5000
 MEMORY_DIR_NAME = "memory"
 MEMORY_FILENAME = "MEMORY.md"
 ENTRY_SEPARATOR = "\n§\n"
+
+EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
+SERVICE_CLEAR = "clear"
