@@ -1,30 +1,35 @@
-"""Assist Memory: per-agent long-term memory for Home Assistant assistants.
+"""Assist Memory: memory banks for Home Assistant assistants.
 
-One config entry, one API instance ("Memory Management"), in the shape
-ha-ai-memory used. At each turn the agent's identity comes from
-``llm_context.platform`` and memory is served from that agent's own
-character-capped file at ``<config>/memory/<agent>/MEMORY.md``: the file is
-injected into the agent's system prompt by Home Assistant core and the write
-tools mutate it. Agents that don't select the API are untouched.
+One config entry, one API instance ("Memory Management"). Each memory bank
+is a subentry: a name plus an assignment to a specific Assist agent. The
+assignment stores the agent's immutable entity-registry id, so renaming the
+agent, the bank, or switching integrations never breaks the link — and no
+name-based resolution is involved anywhere.
 
-Every scope gets a diagnostic usage sensor, and the ``clear`` service wipes
-one scope's file.
+At each turn the conversation entity is looked up in the entity registry;
+its id selects the bank, whose file at ``<config>/memory/<bank>/MEMORY.md``
+is injected into the agent's system prompt and mutated through the write
+tools. Agents with no bank assigned are memoryless; agents that don't
+select the API are untouched.
+
+Every bank folder gets a diagnostic usage sensor, and the ``clear``/``set``
+services manage files by folder name.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Callable
 
 import homeassistant.helpers.config_validation as cv
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
-from homeassistant.helpers import device_registry as dr, entity_registry as er, llm
-from homeassistant.util import slugify
+from homeassistant.helpers import entity_registry as er, llm
 
 from .const import (
+    CONF_BOUND_ID,
     CONF_MAX_CHARS,
+    CONF_STORAGE_KEY,
     DEFAULT_MAX_CHARS,
     DOMAIN,
     EVENT_MEMORY_UPDATED,
@@ -32,6 +37,7 @@ from .const import (
     MEMORY_FILENAME,
     SERVICE_CLEAR,
     SERVICE_SET,
+    SUBENTRY_TYPE_BANK,
 )
 from .llm_api import MemoryAPI
 from .store import MemoryStore, MemoryStoreError
@@ -40,68 +46,15 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 PLATFORMS = ["sensor"]
 
-UNKNOWN_AGENT = "unknown_agent"
-
-# Titles carry provider boilerplate (subentry flows name agents
-# "<Name> Conversation Agent"); the scope is the NAME, so the boilerplate
-# suffix is stripped before slugifying. "Janet Conversation Agent" -> janet.
-_BOILERPLATE_SUFFIX = re.compile(r"[\s_-]*conversation[\s_-]+agent[\s_-]*$", re.IGNORECASE)
-
-
-def scope_name_from(name: str) -> str:
-    """The agent's identity name: title minus provider boilerplate, slugified."""
-    return slugify(_BOILERPLATE_SUFFIX.sub("", name).strip())
-
 
 class MemoryManager:
-    """Serves per-agent memory stores, created lazily on first use."""
+    """Maps incoming calls to memory banks and serves their stores."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self._hass = hass
         self._entry = entry
         self._base_dir = Path(hass.config.config_dir) / MEMORY_DIR_NAME
         self._stores: dict[str, MemoryStore] = {}
-        self._scope_cache: dict[str, str] = {}
-
-    def invalidate_scope_cache(self) -> None:
-        """Drop cached name resolutions (agent renames/registry changes)."""
-        self._scope_cache.clear()
-
-    def _scope_key(self, platform: str | None) -> str:
-        """Scope name for a call. Conversation entities scope by NAME.
-
-        Resolution order for ``conversation.<entity_id>``: the entity's
-        custom name override, else the name of its device (for subentry
-        entities, the subentry title = the agent's visible name), else the
-        entity id tail. Renaming the agent renames its scope; changing the
-        integration does not.
-        """
-        if not platform:
-            return UNKNOWN_AGENT
-        cached = self._scope_cache.get(platform)
-        if cached is not None:
-            return cached
-        key = platform
-        if platform.startswith("conversation."):
-            try:
-                reg_entry = er.async_get(self._hass).async_get(platform)
-            except Exception:  # pragma: no cover - stub hass in tests
-                reg_entry = None
-            name = None
-            if reg_entry is not None:
-                name = reg_entry.name
-                if not name and reg_entry.device_id:
-                    try:
-                        device = dr.async_get(self._hass).async_get(
-                            reg_entry.device_id
-                        )
-                    except Exception:  # pragma: no cover - stub hass
-                        device = None
-                    if device is not None:
-                        name = device.name_by_user or device.name
-            key = scope_name_from(name or platform.partition(".")[2]) or UNKNOWN_AGENT
-        self._scope_cache[platform] = key
-        return key
 
     @property
     def base_dir(self) -> Path:
@@ -114,27 +67,63 @@ class MemoryManager:
         except (TypeError, ValueError):
             return DEFAULT_MAX_CHARS
 
-    def store_for(self, platform: str | None, max_chars: int) -> MemoryStore:
-        key = self._scope_key(platform)
-        store = self._stores.get(key)
+    def _registry_lookup(self, entity_id: str):
+        """Entity registry entry for a conversation entity id, or None."""
+        try:
+            return er.async_get(self._hass).async_get(entity_id)
+        except Exception:  # pragma: no cover - stub hass in tests
+            return None
+
+    def bank_for_call(self, platform: str | None) -> ConfigSubentry | None:
+        """The bank assigned to the calling agent, matched by registry id.
+
+        ``platform`` carries the conversation entity id when the provider
+        passes its identity (our local_openai_compatible fork does).
+        Renaming the agent changes its entity id, never its registry id,
+        so the bank follows it regardless.
+        """
+        if not platform or not platform.startswith("conversation."):
+            return None
+        reg_entry = self._registry_lookup(platform)
+        if reg_entry is None:
+            return None
+        for subentry in self._entry.subentries.values():
+            if (
+                subentry.subentry_type == SUBENTRY_TYPE_BANK
+                and subentry.data.get(CONF_BOUND_ID) == reg_entry.id
+            ):
+                return subentry
+        return None
+
+    def store_for_scope(self, scope: str, max_chars: int) -> MemoryStore:
+        """The store for a bank folder (or a service-named scope)."""
+        store = self._stores.get(scope)
         if store is None:
-            path = self._base_dir / key / MEMORY_FILENAME
+            path = self._base_dir / scope / MEMORY_FILENAME
             store = MemoryStore(path, max_chars=max_chars)
             store.on_change = lambda: self._hass.bus.async_fire(
-                EVENT_MEMORY_UPDATED, {"scope": key}
+                EVENT_MEMORY_UPDATED, {"scope": scope}
             )
-            self._stores[key] = store
+            self._stores[scope] = store
         store.max_chars = max_chars
         return store
 
+    def store_for_call(self, platform: str | None) -> MemoryStore | None:
+        """The calling agent's bank store, or None when no bank matches."""
+        bank = self.bank_for_call(platform)
+        if bank is None:
+            return None
+        scope = bank.data.get(CONF_STORAGE_KEY) or "unnamed"
+        return self.store_for_scope(scope, self.max_chars())
+
     async def async_clear(self, scope: str) -> None:
         """Empty one scope's memory file (service handler)."""
-        store = self.store_for(scope, self.max_chars())
+        store = self.store_for_scope(scope, self.max_chars())
         await store.async_clear()
 
     async def async_set(self, scope: str, content: str) -> None:
         """Replace one scope's memory contents (service handler)."""
-        store = self.store_for(scope, self.max_chars())
+        store = self.store_for_scope(scope, self.max_chars())
         await store.async_set(content)
 
 
@@ -170,23 +159,6 @@ async def async_setup_entry(
     )
     entry.async_on_unload(
         lambda: hass.services.async_unregister(DOMAIN, SERVICE_SET)
-    )
-
-    def on_registry_update(event) -> None:
-        if event.data.get("domain") == "conversation":
-            manager.invalidate_scope_cache()
-
-    entry.async_on_unload(
-        hass.bus.async_listen(
-            er.EVENT_ENTITY_REGISTRY_UPDATED, on_registry_update
-        )
-    )
-    # Subentry/agent renames change device names → scope must re-resolve.
-    entry.async_on_unload(
-        hass.bus.async_listen(
-            dr.EVENT_DEVICE_REGISTRY_UPDATED,
-            lambda event: manager.invalidate_scope_cache(),
-        )
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

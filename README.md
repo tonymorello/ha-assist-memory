@@ -9,11 +9,12 @@ to carry at all times; memory too large to carry is not worth carrying.
 
 ## How it works
 
-Add the integration **once**. It registers a single API instance,
+Add the integration **once**, then add **memory banks**: each bank is a
+subentry created with "Add memory bank" — a name plus an assignment to a
+specific assistant. The integration registers a single API instance,
 **"Memory Management"** — the same shape ha-ai-memory used. At each turn the
-agent's identity comes from the LLM context (its conversation integration's
-domain), and memory is served from that agent's own file at
-`<config>/memory/<agent>/MEMORY.md`, created lazily on first write:
+calling agent is matched to its assigned bank and served that bank's file at
+`<config>/memory/<bank>/MEMORY.md`:
 
 | Instance id | UI name | What it gives the agent |
 | --- | --- | --- |
@@ -27,17 +28,16 @@ Selection happens **in each conversation agent's own settings**, and it is
 all-or-nothing: selecting **Memory Management** gives the agent its memory
 (prompt + tools); not selecting it leaves the agent exactly as it was.
 
-Scoping follows the **agent's name**, not its integration. Conversation
-providers that pass their entity identity (our `local_openai_compatible`
-fork does) get memory keyed to the agent's name — provider title boilerplate
-is stripped (a subentry titled "Janet Conversation Agent" scopes to `janet`,
-period), so the scope is what the agent is *called*. Moving Janet to a
-different provider keeps her memory, because the name is the identity.
-Providers that only report their integration domain get domain-scoped files.
+Bank assignment stores the agent's **immutable entity-registry id**, so
+renaming the agent, renaming the bank, or moving the agent to a different
+conversation integration never breaks the link — the bank's storage folder
+is fixed at creation and independent of every label. Agents with the API
+selected but no bank get tools that explain how to add one; providers that
+don't pass an entity identity get no memory.
 
-- **Storage**: `<config>/memory/<agent>/MEMORY.md`, named after the agent,
-  created on first write. Entries separated by `§`, written atomically
-  (temp file + rename), serialized with a lock.
+- **Storage**: `<config>/memory/<bank>/MEMORY.md`, named once at bank
+  creation, created on first write. Entries separated by `§`, written
+  atomically (temp file + rename), serialized with a lock.
 - **Cap**: hard character limit per file (default 5000, adjustable in the
   integration's options). Checked on the final state of every write — an
   overflowing write fails and tells the agent to consolidate in one
@@ -56,11 +56,13 @@ Providers that only report their integration domain get domain-scoped files.
 
 1. Install (copy `custom_components/ha_assist_memory` into your Home
    Assistant config directory), restart.
-2. Add the **Assist Memory** integration — one entry, no per-agent config.
-3. In each assistant's configuration, select **Memory Management** in the
+2. Add the **Assist Memory** integration — one entry.
+3. Click **Add memory bank**: name it (its folder is created from this name
+   and never moves) and pick the assistant it belongs to.
+4. In that assistant's configuration, select **Memory Management** in the
    **LLM APIs** field to enable its memory. Leave it unselected to keep the
    agent memoryless.
-4. The agent now begins every turn knowing what you put in its memory, and
+5. The agent now begins every turn knowing what you put in its bank, and
    can update it when it learns something durable.
 
 ## Observability

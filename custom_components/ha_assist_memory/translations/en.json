@@ -3,12 +3,38 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "Long-term memory for conversation assistants, in flat files named after each agent's conversation integration under the memory directory. Select \"Memory Management\" in an assistant's OWN LLM API settings to enable its memory: the file is injected into its prompt on every turn and memory tools let it update the file. Agents that do not select it have no memory.",
+        "description": "Long-term memory for conversation assistants, in flat files called memory banks. After adding this integration, click \"Add memory bank\" to name a bank and assign it to an assistant. Select \"Memory Management\" in that assistant's OWN LLM API settings to enable its memory: the bank file is injected into its prompt on every turn and memory tools let it update the file. Assignments survive agent renames.",
         "data": {}
       }
     },
     "abort": {
-      "already_configured": "Assist Memory is already set up. Enable memory per agent in each conversation agent's LLM API settings."
+      "already_configured": "Assist Memory is already set up. Add memory banks from the integration page and select the API in each assistant's LLM API settings."
+    }
+  },
+  "config_subentries": {
+    "memory_bank": {
+      "title": "Memory bank",
+      "step": {
+        "user": {
+          "title": "Add memory bank",
+          "description": "Name the bank and assign it to an assistant. The assignment survives renames of the agent, the bank, or the underlying integration.",
+          "data": {
+            "bank_name": "Memory bank name",
+            "agent": "Assigned assistant"
+          }
+        },
+        "reconfigure": {
+          "title": "Edit memory bank",
+          "description": "Reassign this bank to a different assistant. Renaming changes only the label; the memory file stays put.",
+          "data": {
+            "bank_name": "Memory bank name",
+            "agent": "Assigned assistant"
+          }
+        }
+      },
+      "error": {
+        "unknown_agent": "That assistant is not in the entity registry. Pick a configured conversation agent."
+      }
     }
   },
   "services": {

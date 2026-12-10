@@ -1,19 +1,53 @@
 """Config flow for the Assist Memory integration.
 
-The integration is added once. It offers memory API instances named after
-every conversation agent; agents choose them in their own LLM API settings.
+The integration is added once, then memory banks are added as subentries:
+each bank names a memory file and binds it to a specific Assist agent. The
+binding stores the agent's immutable entity-registry id, so renaming the
+agent, the bank, or moving it between integrations never breaks the link.
 """
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, OptionsFlowWithConfigEntry
+from homeassistant.config_entries import (
+    ConfigFlow,
+    ConfigSubentryFlow,
+    ConfigFlowResult,
+    OptionsFlowWithConfigEntry,
+    SubentryFlowResult,
+)
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import slugify
 
-from .const import CONF_MAX_CHARS, DEFAULT_MAX_CHARS, DOMAIN
+from .const import (
+    CONF_AGENT_ENTITY_ID,
+    CONF_BOUND_ID,
+    CONF_MAX_CHARS,
+    CONF_STORAGE_KEY,
+    DEFAULT_MAX_CHARS,
+    DOMAIN,
+    SUBENTRY_TYPE_BANK,
+)
 
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
+
+_BANK_SCHEMA = vol.Schema(
+    {
+        vol.Required("bank_name"): str,
+        vol.Required("agent"): {"domain": "conversation"},
+    }
+)
+
+
+def storage_key_from(name: str) -> str:
+    """Folder name for a bank: slug of its name at creation, immutable."""
+    cleaned = re.sub(r"[\s_-]+", "_", name.strip().lower())
+    return slugify(cleaned) or "unnamed"
 
 
 class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -36,6 +70,82 @@ class AssistMemoryConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def async_get_options_flow(config_entry):
         return AssistMemoryOptionsFlow(config_entry)
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(
+        cls, config_entry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Memory banks are the only subentry type."""
+        return {"memory_bank": MemoryBankSubentryFlow}
+
+
+class MemoryBankSubentryFlow(ConfigSubentryFlow):
+    """Add or re-bind one memory bank."""
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Create a bank: name + agent assignment."""
+        if user_input is None:
+            return self.async_show_form(step_id="user", data_schema=_BANK_SCHEMA)
+        result = self._resolve(user_input)
+        if isinstance(result, str):
+            return self.async_show_form(
+                step_id="user", data_schema=_BANK_SCHEMA, errors={"base": result}
+            )
+        bank_name = user_input["bank_name"].strip()
+        bound_id, entity_id = result
+        return self.async_create_entry(
+            title=bank_name,
+            data={
+                CONF_BOUND_ID: bound_id,
+                CONF_AGENT_ENTITY_ID: entity_id,
+                # Chosen once; renaming the bank never moves the file.
+                CONF_STORAGE_KEY: storage_key_from(bank_name),
+            },
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Re-bind a bank (storage key and title stay put)."""
+        subentry = self._get_reconfigure_subentry()
+        if user_input is None:
+            return self.async_show_form(
+                step_id="reconfigure",
+                data_schema=self.add_suggested_values_to_schema(
+                    _BANK_SCHEMA,
+                    {
+                        "bank_name": subentry.title,
+                        "agent": subentry.data.get(CONF_AGENT_ENTITY_ID),
+                    },
+                ),
+            )
+        result = self._resolve(user_input)
+        if isinstance(result, str):
+            return self.async_show_form(
+                step_id="reconfigure",
+                data_schema=_BANK_SCHEMA,
+                errors={"base": result},
+            )
+        bound_id, entity_id = result
+        return self.async_update_entry(
+            subentry,
+            data={
+                **subentry.data,
+                CONF_BOUND_ID: bound_id,
+                CONF_AGENT_ENTITY_ID: entity_id,
+            },
+        )
+
+    def _resolve(self, user_input: dict[str, Any]) -> tuple[str, str] | str:
+        """Return (registry id, entity id) for the picked agent, or error."""
+        entity_id = user_input["agent"]
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is None:
+            return "unknown_agent"
+        return entry.id, entity_id
 
 
 class AssistMemoryOptionsFlow(OptionsFlowWithConfigEntry):
