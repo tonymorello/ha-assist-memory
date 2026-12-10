@@ -98,20 +98,20 @@ def cleanup_legacy(hass: HomeAssistant, entry: ConfigEntry) -> None:
     }
     valid_subentry_ids = set(bank_subentries(entry))
     ent_reg = er.async_get(hass)
-    for ent in list(ent_reg.entities.values()):
-        if ent.config_entry_id != entry.entry_id or ent.platform != DOMAIN:
-            continue
+    for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
         if (
-            ent.unique_id
-            and ent.unique_id.startswith(f"{entry.entry_id}-")
-            and ent.unique_id not in valid_unique_ids
+            ent.platform != DOMAIN
+            or not ent.unique_id
+            or ent.unique_id in valid_unique_ids
         ):
-            ent_reg.async_remove(ent.entity_id)
+            continue
+        ent_reg.async_remove(ent.entity_id)
     dev_reg = dr.async_get(hass)
-    for device in list(dev_reg.devices.values()):
-        for domain, identifier in device.identifiers:
-            if domain == DOMAIN and identifier not in valid_subentry_ids:
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        for identifier in device.identifiers:
+            if identifier[0] == DOMAIN and str(identifier[1]) not in valid_subentry_ids:
                 dev_reg.async_remove_device(device.id)
+                break
 
 
 class MemoryBankEntity(SensorEntity):

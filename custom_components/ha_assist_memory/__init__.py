@@ -235,10 +235,10 @@ async def async_setup_entry(
         ),
     )
     entry.async_on_unload(
-        lambda: hass.services.async_unregister(DOMAIN, SERVICE_CLEAR)
+        lambda: hass.services.async_remove(DOMAIN, SERVICE_CLEAR)
     )
     entry.async_on_unload(
-        lambda: hass.services.async_unregister(DOMAIN, SERVICE_SET)
+        lambda: hass.services.async_remove(DOMAIN, SERVICE_SET)
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
