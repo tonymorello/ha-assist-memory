@@ -29,8 +29,8 @@ set:
       name: Contents
       description: >-
         The complete new memory contents. Write one fact per line, or
-        separate entries with the section marker; empty lines and control
-        characters are dropped.
+        separate entries with the section marker (§); empty lines and
+        control characters are dropped.
       required: true
       selector:
         text:
