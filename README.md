@@ -64,14 +64,19 @@ Providers that only report their integration domain get domain-scoped files.
 ## Observability
 
 - **Sensors**: one diagnostic sensor per memory scope —
-  `sensor.<scope>_memory_usage` shows the percentage of the character cap in
-  use, with `used_chars`, `max_chars`, `entries`, and the file path as
-  attributes. Sensors appear automatically when a scope gets its first write
-  and refresh immediately on every mutation, so they are alert/dashboard
-  ready (e.g. notify when Janet's memory passes 80%).
-- **Service**: `ha_assist_memory.clear` empties one scope's file
-  (`{"scope": "local_openai_compatible"}`). Destructive and irreversible —
-  the file itself is your backup surface.
+  `sensor.assist_memory_<scope>_memory_usage` shows the percentage of the
+  character cap in use, with `used_chars`, `max_chars`, `entries`, and the
+  full `content` as attributes. Sensors appear automatically when a scope
+  gets its first write, refresh immediately on every mutation, and are
+  removed again if the scope's directory disappears. State changes fire
+  ordinary `state_changed` events, so automations can react to memory edits
+  (e.g. notify when Janet's memory passes 80%).
+- **Services**: `ha_assist_memory.clear` empties one scope's file, and
+  `ha_assist_memory.set` replaces it — that's the human edit path, since HA
+  entity *states* are hard-capped at 255 characters and can't hold a memory
+  file (attributes can, but are read-only). Both go through the same atomic
+  write and cap as the agent's tools. `set` is destructive — the file
+  itself is your backup surface.
 
 ## Notes
 

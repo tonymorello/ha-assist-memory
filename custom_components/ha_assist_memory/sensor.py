@@ -137,7 +137,7 @@ class MemoryScopeSensor(SensorEntity):
             "used_chars": used,
             "max_chars": cap,
             "entries": len(content.split("§")) if content else 0,
-            "path": str(path),
+            "content": content,
         }
 
     async def async_refresh_now(self) -> None:

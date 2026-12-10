@@ -8,6 +8,29 @@ clear:
         Name of the memory scope (the directory under the memory folder,
         e.g. the agent name).
       required: true
-      example: local_openai_compatible
+      example: janet
       selector:
         text:
+
+set:
+  name: Set memory contents
+  description: >-
+    Replaces one scope's memory contents with the given text. Entries are
+    separated by the section marker; the character cap is enforced.
+  fields:
+    scope:
+      name: Scope
+      description: Name of the memory scope (e.g. the agent name).
+      required: true
+      example: janet
+      selector:
+        text:
+    content:
+      name: Contents
+      description: >-
+        The complete new memory contents. Separate entries with the section
+        marker so the agent can replace or remove them individually later.
+      required: true
+      selector:
+        text:
+          multiline: true

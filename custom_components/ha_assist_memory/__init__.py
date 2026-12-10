@@ -18,7 +18,7 @@ from typing import Callable
 
 import homeassistant.helpers.config_validation as cv
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er, llm
 from homeassistant.util import slugify
 
@@ -30,9 +30,10 @@ from .const import (
     MEMORY_DIR_NAME,
     MEMORY_FILENAME,
     SERVICE_CLEAR,
+    SERVICE_SET,
 )
 from .llm_api import MemoryAPI
-from .store import MemoryStore
+from .store import MemoryStore, MemoryStoreError
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -120,6 +121,11 @@ class MemoryManager:
         store = self.store_for(scope, self.max_chars())
         await store.async_clear()
 
+    async def async_set(self, scope: str, content: str) -> None:
+        """Replace one scope's memory contents (service handler)."""
+        store = self.store_for(scope, self.max_chars())
+        await store.async_set(content)
+
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the integration (config entries only)."""
@@ -140,9 +146,19 @@ async def async_setup_entry(
     async def handle_clear(call: ServiceCall) -> None:
         await manager.async_clear(call.data["scope"])
 
+    async def handle_set(call: ServiceCall) -> None:
+        try:
+            await manager.async_set(call.data["scope"], call.data["content"])
+        except MemoryStoreError as err:
+            raise ServiceValidationError(str(err)) from err
+
     hass.services.async_register(DOMAIN, SERVICE_CLEAR, handle_clear)
+    hass.services.async_register(DOMAIN, SERVICE_SET, handle_set)
     entry.async_on_unload(
         lambda: hass.services.async_unregister(DOMAIN, SERVICE_CLEAR)
+    )
+    entry.async_on_unload(
+        lambda: hass.services.async_unregister(DOMAIN, SERVICE_SET)
     )
 
     def on_registry_update(event) -> None:

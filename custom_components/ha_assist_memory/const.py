@@ -12,3 +12,4 @@ ENTRY_SEPARATOR = "\n§\n"
 
 EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
 SERVICE_CLEAR = "clear"
+SERVICE_SET = "set"

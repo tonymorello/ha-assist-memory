@@ -81,6 +81,15 @@ class MemoryStore:
         if self.on_change:
             self.on_change()
 
+    async def async_set(self, content: str) -> None:
+        """Replace the whole memory contents (human edit path)."""
+        candidate = self._normalize(content)
+        self._check_cap(candidate, "set")
+        async with self._lock:
+            await asyncio.to_thread(self._write_sync, candidate)
+        if self.on_change:
+            self.on_change()
+
     async def async_add(self, content: str) -> str:
         """Append a new entry. Returns the resulting memory contents."""
         entry = content.strip()

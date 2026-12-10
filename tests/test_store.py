@@ -97,3 +97,25 @@ async def test_atomic_write_survives(tmp_path):
     await store.async_add("durable")
     # No stray temp files left behind
     assert [p.name for p in (tmp_path).iterdir()] == ["MEMORY.md"]
+
+
+async def test_set_replaces_contents_and_reflows(store):
+    await store.async_add("old")
+    result = await store.async_set(
+        f"new entry one{ENTRY_SEPARATOR}  new entry two  "
+    )
+    assert await store.async_read() == f"new entry one{ENTRY_SEPARATOR}new entry two"
+
+
+async def test_set_respects_cap(store):
+    with pytest.raises(MemoryStoreError, match="Memory is full"):
+        await store.async_set("x" * 201)
+
+
+async def test_mutation_hooks_fire(store):
+    fired = []
+    store.on_change = lambda: fired.append(1)
+    await store.async_add("fact")
+    await store.async_set("rewritten")
+    await store.async_clear()
+    assert len(fired) == 3
