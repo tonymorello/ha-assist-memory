@@ -13,6 +13,7 @@ one scope's file.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable
 
@@ -40,6 +41,16 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = ["sensor"]
 
 UNKNOWN_AGENT = "unknown_agent"
+
+# Titles carry provider boilerplate (subentry flows name agents
+# "<Name> Conversation Agent"); the scope is the NAME, so the boilerplate
+# suffix is stripped before slugifying. "Janet Conversation Agent" -> janet.
+_BOILERPLATE_SUFFIX = re.compile(r"[\s_-]*conversation[\s_-]+agent[\s_-]*$", re.IGNORECASE)
+
+
+def scope_name_from(name: str) -> str:
+    """The agent's identity name: title minus provider boilerplate, slugified."""
+    return slugify(_BOILERPLATE_SUFFIX.sub("", name).strip())
 
 
 class MemoryManager:
@@ -88,7 +99,7 @@ class MemoryManager:
                         device = None
                     if device is not None:
                         name = device.name_by_user or device.name
-            key = slugify(name or platform.partition(".")[2]) or UNKNOWN_AGENT
+            key = scope_name_from(name or platform.partition(".")[2]) or UNKNOWN_AGENT
         self._scope_cache[platform] = key
         return key
 

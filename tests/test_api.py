@@ -70,6 +70,25 @@ def test_conversation_entities_scope_by_entity_tail_without_registry(manager, tm
     assert store.path == tmp_path / "memory" / "janet_agent" / "MEMORY.md"
 
 
+def test_conversation_tail_boilerplate_is_stripped(manager, tmp_path):
+    # "conversation.janet_conversation_agent" is the agent, period.
+    store = manager.store_for("conversation.janet_conversation_agent", 5000)
+    assert store.path == tmp_path / "memory" / "janet" / "MEMORY.md"
+
+
+def test_scope_name_strips_provider_boilerplate_from_titles():
+    from ha_assist_memory import scope_name_from
+
+    assert scope_name_from("Janet Conversation Agent") == "janet"
+    assert scope_name_from("Sylph conversation agent") == "sylph"
+    assert scope_name_from("janet_conversation_agent") == "janet"
+    assert scope_name_from("Janet") == "janet"
+    # Only the trailing boilerplate phrase is stripped, never mid-title.
+    assert scope_name_from("Janet Conversation Agent Override") == (
+        "janet_conversation_agent_override"
+    )
+
+
 def test_unknown_platform_gets_its_own_store(manager):
     store = manager.store_for(None, 5000)
     assert store.path.parent.name == "unknown_agent"

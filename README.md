@@ -29,7 +29,9 @@ all-or-nothing: selecting **Memory Management** gives the agent its memory
 
 Scoping follows the **agent's name**, not its integration. Conversation
 providers that pass their entity identity (our `local_openai_compatible`
-fork does) get memory keyed to the agent's name — moving Janet to a
+fork does) get memory keyed to the agent's name — provider title boilerplate
+is stripped (a subentry titled "Janet Conversation Agent" scopes to `janet`,
+period), so the scope is what the agent is *called*. Moving Janet to a
 different provider keeps her memory, because the name is the identity.
 Providers that only report their integration domain get domain-scoped files.
 
