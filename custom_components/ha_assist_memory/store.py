@@ -1,23 +1,38 @@
-"""Character-capped memory stored IN the bank subentry.
+"""Character-capped memories stored IN the bank subentry.
 
-The content lives in the bank's config-subentry data, which HA persists in
-its own config storage (backed up by core backups) — there is no separate
-file. Entries are separated by the ``§`` marker (the Hermes Agent
-convention). The character cap is checked on the FINAL state of every
-write: a write that would overflow the cap fails and tells the caller to
-consolidate, it never silently truncates.
+Memories are a **list of objects**, each with a stable id, its text, and the
+timestamps of creation and last change:
+
+    [{"id": "m1", "text": "...", "created": "...", "updated": "..."}]
+
+The list lives in the bank's config-subentry data, which Home Assistant
+persists in its own config storage (so core backups cover it) — there is no
+separate file. Ids are allocated across the whole config entry and never
+reused, so an agent holding several banks can still cite ``m4`` unambiguously
+and the reference survives a bank being re-bound to another agent.
+
+The character cap belongs to the bank and is checked on the final rendered
+state of every write: an overflowing write fails and tells the caller to
+consolidate. Nothing is ever silently truncated.
 """
 
 from __future__ import annotations
 
 import asyncio
 
+from homeassistant.util import dt as dt_util
+
 from .const import (
     CONF_MAX_CHARS,
-    CONTENT_FIELD,
+    CONF_MEMORIES,
     DEFAULT_MAX_CHARS,
+    ENTRY_CREATED,
+    ENTRY_ID,
     ENTRY_SEPARATOR,
+    ENTRY_TEXT,
+    ENTRY_UPDATED,
     EVENT_MEMORY_UPDATED,
+    LEGACY_CONTENT_FIELD,
 )
 
 
@@ -31,90 +46,150 @@ NO_BANK_MESSAGE = (
 )
 
 
-class UnboundStore:
-    """The store an agent without a bank gets.
-
-    Same shape as MemoryStore, including ``max_chars``, so the write tools
-    always hold a real store rather than a partial duck type: reading yields
-    nothing and every write explains why.
-    """
-
-    bank_id = None
-    max_chars = 0
-
-    async def async_read(self) -> str:
-        return ""
-
-    async def async_set(self, content: str) -> None:
-        raise MemoryStoreError(NO_BANK_MESSAGE)
-
-    async def async_add(self, content: str) -> str:
-        raise MemoryStoreError(NO_BANK_MESSAGE)
-
-    async def async_replace(self, old_text: str, new_text: str) -> str:
-        raise MemoryStoreError(NO_BANK_MESSAGE)
-
-    async def async_remove(self, old_text: str) -> str:
-        raise MemoryStoreError(NO_BANK_MESSAGE)
-
-
-def resolve_max_chars(entry) -> int:
-    """The character cap every bank shares: entry options override entry data."""
-    data = {**entry.data, **entry.options}
+def bank_max_chars(subentry) -> int:
+    """The bank's own cap; a bank that never set one gets the default."""
     try:
-        return int(data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
+        return int(subentry.data.get(CONF_MAX_CHARS, DEFAULT_MAX_CHARS))
     except (TypeError, ValueError):
         return DEFAULT_MAX_CHARS
 
 
-def check_cap(candidate: str, max_chars: int, operation: str) -> None:
-    """Raise unless ``candidate`` fits the cap.
+def check_cap(rendered: str, max_chars: int, operation: str) -> None:
+    """Raise unless the rendered memory fits the cap.
 
-    The only cap enforcer: the agent's tools, the service, and the bank's
-    settings dialog all pass through here, so no write path can skip it.
+    The only cap enforcer: the agent's tools, the service, and any human edit
+    all pass through here, so no write path can disagree about the limit.
     """
-    if len(candidate) > max_chars:
+    if len(rendered) > max_chars:
         raise MemoryStoreError(
-            f"Memory is full ({len(candidate)}/{max_chars} characters) "
+            f"Memory is full ({len(rendered)}/{max_chars} characters) "
             f"after this {operation}. Consolidate in one call: remove or "
             "shorten existing entries and include the new content together."
         )
 
 
-def _normalize(text: str) -> str:
-    """Reflow entries: trim each entry, drop empties, single separators."""
-    entries = [entry.strip() for entry in text.split(ENTRY_SEPARATOR)]
-    return ENTRY_SEPARATOR.join(entry for entry in entries if entry)
+def render(entries: list[dict]) -> str:
+    """The prompt and sensor view of a memory list: ``- [m1] text``."""
+    return "\n".join(
+        f"- [{entry.get(ENTRY_ID, '?')}] {entry.get(ENTRY_TEXT, '')}"
+        for entry in entries
+    )
 
 
-def _normalize_human(text: str) -> str:
-    """Normalize human input without requiring the section marker.
+def budget(entries: list[dict]) -> str:
+    """The text a cap is measured against.
 
-    If the marker is present, it is honored as the separator. Otherwise
-    each non-empty line becomes its own entry — the way people naturally
-    write a list. Control characters are dropped; entries are trimmed.
+    The cap budgets the memory itself, not our rendering of it: the ``- [m1]``
+    prefixes and timestamps are bookkeeping we add, and charging them to the
+    user's stated limit would make a bank hold less than it says it does.
+    """
+    return "\n".join(entry.get(ENTRY_TEXT, "") for entry in entries)
+
+
+def texts_from_input(text: str) -> list[str]:
+    """Split text supplied by a human or an automation into entry texts.
+
+    The section marker is honored when present; otherwise each non-empty line
+    becomes its own entry — the way people naturally write a list. Control
+    characters are dropped and entries are trimmed.
     """
     cleaned = "".join(ch for ch in text if ch == "\n" or ch >= " ")
-    if "§" in cleaned:
-        entries = [
-            entry.strip() for entry in cleaned.split("§") if entry.strip()
+    if ENTRY_SEPARATOR in cleaned:
+        parts = cleaned.split(ENTRY_SEPARATOR)
+    else:
+        parts = cleaned.splitlines()
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _now() -> str:
+    return dt_util.utcnow().isoformat()
+
+
+def make_entries(entry, texts: list[str]) -> list[dict]:
+    """New memory objects with fresh, distinct ids and creation timestamps.
+
+    Ids are reserved in one range: allocating them one at a time would hand
+    every entry in a batch the same id, because nothing is written between
+    them.
+    """
+    stamp = _now()
+    return [
+        {
+            ENTRY_ID: entry_id,
+            ENTRY_TEXT: text.strip(),
+            ENTRY_CREATED: stamp,
+            ENTRY_UPDATED: stamp,
+        }
+        for entry_id, text in zip(_id_range(entry, len(texts)), texts)
+    ]
+
+
+def _id_range(entry, count: int) -> list[str]:
+    """``count`` fresh ids, unique across the whole config entry."""
+    used = {
+        memory.get(ENTRY_ID, "")
+        for subentry in entry.subentries.values()
+        for memory in subentry.data.get(CONF_MEMORIES, [])
+    }
+    try:
+        highest = max(int(value[1:]) for value in used if value[1:].isdigit())
+    except ValueError:
+        highest = 0
+    return [f"m{index}" for index in range(highest + 1, highest + 1 + count)]
+
+
+def upgrade_bank(hass, entry, subentry) -> None:
+    """One-time upgrade of a bank written before memories were structured.
+
+    Flat ``content`` text becomes a list of entries, and the retired
+    entry-level cap becomes the bank's own cap. Returns without touching
+    storage when there is nothing to upgrade, so it is safe on every setup.
+    """
+    legacy_text = subentry.data.get(LEGACY_CONTENT_FIELD)
+    legacy_cap = entry.options.get(CONF_MAX_CHARS)
+    if legacy_text is None and legacy_cap is None:
+        return
+
+    memories = subentry.data.get(CONF_MEMORIES)
+    if memories is None:
+        stamp = _now()
+        memories = [
+            {
+                ENTRY_ID: entry_id,
+                ENTRY_TEXT: text,
+                ENTRY_CREATED: stamp,
+                ENTRY_UPDATED: stamp,
+            }
+            for entry_id, text in zip(
+                _id_range(entry, len(texts_from_input(legacy_text or ""))),
+                texts_from_input(legacy_text or ""),
+            )
         ]
-        return ENTRY_SEPARATOR.join(entries)
-    entries = [line.strip() for line in cleaned.splitlines() if line.strip()]
-    return ENTRY_SEPARATOR.join(entries)
+
+    data = {
+        key: value
+        for key, value in subentry.data.items()
+        if key != LEGACY_CONTENT_FIELD
+    }
+    data[CONF_MEMORIES] = memories
+    if legacy_cap is not None and CONF_MAX_CHARS not in data:
+        data[CONF_MAX_CHARS] = int(legacy_cap)
+    hass.config_entries.async_update_subentry(entry, subentry, data=data)
+
+
+def upgrade_entry_options(hass, entry) -> None:
+    """Drop the retired entry-level cap once every bank was upgraded."""
+    if entry.options:
+        hass.config_entries.async_update_entry(entry, options={})
 
 
 class MemoryStore:
-    """The memory content of one bank subentry, with a hard character budget."""
+    """One bank's memories, under a character budget of its own."""
 
-    def __init__(self, hass, entry, subentry_id, max_chars=None) -> None:
+    def __init__(self, hass, entry, subentry_id) -> None:
         self._hass = hass
         self._entry = entry
         self._subentry_id = subentry_id
-        # Defaults to the entry's configured cap; callers may pass a getter.
-        self._max_chars = (
-            max_chars if max_chars is not None else lambda: resolve_max_chars(entry)
-        )
         self._lock = asyncio.Lock()
 
     @property
@@ -122,105 +197,113 @@ class MemoryStore:
         return self._subentry_id
 
     @property
-    def max_chars(self) -> int:
-        getter = self._max_chars
-        value = getter() if callable(getter) else getter
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return DEFAULT_MAX_CHARS
-
-    def _check_cap(self, candidate: str, operation: str) -> None:
-        check_cap(candidate, self.max_chars, operation)
-
-    async def async_read(self) -> str:
-        """Return the full memory contents ("" when nothing is stored)."""
-        subentry = self._entry.subentries.get(self._subentry_id)
-        if subentry is None:
-            return ""
-        return subentry.data.get(CONTENT_FIELD, "")
-
-    async def async_clear(self) -> None:
-        """Empty the bank memory (destructive)."""
-        async with self._lock:
-            self._write("")
-
-    async def async_set(self, content: str) -> None:
-        """Replace the whole memory contents (human edit path)."""
-        candidate = _normalize_human(content)
-        async with self._lock:
-            self._check_cap(candidate, "set")
-            self._write(candidate)
-
-    async def async_add(self, content: str) -> str:
-        """Append a new entry. Returns the resulting memory contents."""
-        entry = _normalize_human(content)
-        if not entry:
-            raise MemoryStoreError("Cannot add an empty memory entry.")
-        async with self._lock:
-            current = await self.async_read()
-            candidate = (
-                current + ENTRY_SEPARATOR + entry if current else entry
-            )
-            self._check_cap(candidate, "add")
-            self._write(candidate)
-            return candidate
-
-    async def async_replace(self, old_text: str, new_text: str) -> str:
-        """Replace an exact span of existing memory. Returns the contents."""
-        old = old_text.strip()
-        new = new_text.strip()
-        if not old:
-            raise MemoryStoreError("old_text must not be empty.")
-        if not new:
-            raise MemoryStoreError(
-                "new_text must not be empty; use the remove operation instead."
-            )
-        async with self._lock:
-            current = await self.async_read()
-            count = current.count(old)
-            if count == 0:
-                raise MemoryStoreError(
-                    "old_text was not found in memory. Copy the exact entry "
-                    "from the memory section of your system prompt."
-                )
-            if count > 1:
-                raise MemoryStoreError(
-                    "old_text matches multiple entries; pass a longer span "
-                    "that identifies exactly one."
-                )
-            candidate = _normalize(current.replace(old, new))
-            self._check_cap(candidate, "replace")
-            self._write(candidate)
-            return candidate
-
-    async def async_remove(self, old_text: str) -> str:
-        """Delete an exact span of memory. Returns the remaining contents."""
-        old = old_text.strip()
-        if not old:
-            raise MemoryStoreError("old_text must not be empty.")
-        async with self._lock:
-            current = await self.async_read()
-            count = current.count(old)
-            if count == 0:
-                raise MemoryStoreError(
-                    "old_text was not found in memory. Copy the exact entry "
-                    "from the memory section of your system prompt."
-                )
-            if count > 1:
-                raise MemoryStoreError(
-                    "old_text matches multiple entries; pass a longer span "
-                    "that identifies exactly one."
-                )
-            candidate = _normalize(current.replace(old, ""))
-            self._write(candidate)
-            return candidate
-
-    def _write(self, content: str) -> None:
+    def _subentry(self):
         subentry = self._entry.subentries.get(self._subentry_id)
         if subentry is None:
             raise MemoryStoreError("This memory bank no longer exists.")
+        return subentry
+
+    @property
+    def title(self) -> str:
+        return self._subentry.title
+
+    @property
+    def max_chars(self) -> int:
+        return bank_max_chars(self._subentry)
+
+    def entries(self) -> list[dict]:
+        """Copies of the memory list, so callers cannot mutate storage."""
+        return [dict(memory) for memory in self._subentry.data.get(CONF_MEMORIES, [])]
+
+    def rendered(self) -> str:
+        """The bank's memories as ``- [m1] text`` lines."""
+        return render(self.entries())
+
+    def used(self) -> int:
+        """Characters of memory this bank holds, against its own cap."""
+        return len(budget(self.entries()))
+
+    def find(self, entry_id: str) -> dict | None:
+        """The memory with this id, or None."""
+        wanted = entry_id.strip()
+        for memory in self.entries():
+            if memory.get(ENTRY_ID) == wanted:
+                return memory
+        return None
+
+    def _write(self, memories: list[dict]) -> None:
+        subentry = self._subentry
         self._hass.config_entries.async_update_subentry(
-            self._entry, subentry, data={**subentry.data, CONTENT_FIELD: content}
+            self._entry, subentry, data={**subentry.data, CONF_MEMORIES: memories}
         )
         self._hass.bus.async_fire(EVENT_MEMORY_UPDATED, {"bank": self._subentry_id})
+
+    async def async_add(self, text: str) -> dict:
+        """Append a memory. Returns the new entry, id included."""
+        body = text.strip()
+        if not body:
+            raise MemoryStoreError("Cannot add an empty memory entry.")
+        async with self._lock:
+            memories = self.entries()
+            new = make_entries(self._entry, [body])[0]
+            check_cap(budget([*memories, new]), self.max_chars, "add")
+            memories.append(new)
+            self._write(memories)
+            return new
+
+    async def async_update(self, entry_id: str, text: str) -> dict:
+        """Replace one memory's text, keeping its id and creation timestamp."""
+        wanted = entry_id.strip()
+        body = text.strip()
+        if not body:
+            raise MemoryStoreError("text must not be empty; remove the entry instead.")
+        async with self._lock:
+            memories = self.entries()
+            index = next(
+                (
+                    i
+                    for i, memory in enumerate(memories)
+                    if memory.get(ENTRY_ID) == wanted
+                ),
+                None,
+            )
+            if index is None:
+                raise MemoryStoreError(
+                    f"No memory entry with id '{wanted}'. Use the ids shown in "
+                    "the memory section of your system prompt."
+                )
+            candidate = list(memories)
+            candidate[index] = {
+                **memories[index],
+                ENTRY_TEXT: body,
+                ENTRY_UPDATED: _now(),
+            }
+            check_cap(budget(candidate), self.max_chars, "update")
+            self._write(candidate)
+            return candidate[index]
+
+    async def async_remove(self, entry_id: str) -> list[dict]:
+        """Delete one memory. Returns the remaining list."""
+        wanted = entry_id.strip()
+        async with self._lock:
+            memories = self.entries()
+            kept = [memory for memory in memories if memory.get(ENTRY_ID) != wanted]
+            if len(kept) == len(memories):
+                raise MemoryStoreError(
+                    f"No memory entry with id '{wanted}'. Use the ids shown in "
+                    "the memory section of your system prompt."
+                )
+            self._write(kept)
+            return kept
+
+    async def async_replace_all(self, text: str) -> list[dict]:
+        """Replace the whole bank with the entries found in ``text``.
+
+        The path for humans and automations: ids are allocated fresh, because
+        this is a rewrite rather than an edit of individual entries.
+        """
+        async with self._lock:
+            memories = make_entries(self._entry, texts_from_input(text))
+            check_cap(budget(memories), self.max_chars, "set")
+            self._write(memories)
+            return memories

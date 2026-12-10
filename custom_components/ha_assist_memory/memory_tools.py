@@ -1,8 +1,17 @@
 """Memory write tools exposed to the conversation agent (opt-in).
 
-Usage guidance lives in the injected prompt (llm_api), not repeated here:
-these descriptions state only what the operation does and what its
-arguments must match.
+The agent may hold several banks, presented as one merged memory section whose
+entries carry stable ids. So the write operations are addressable rather than
+text-matching:
+
+- ``memory_add(content, bank)`` — the destination is always explicit: two
+  banks of the same agent are different subjects, and guessing one would be a
+  silent mistake.
+- ``memory_update(entry_id, text)`` / ``memory_remove(entry_id)`` — the id
+  identifies the bank too, because ids are allocated across the config entry.
+
+Usage guidance lives in the injected prompt (llm_api); these descriptions
+state only what the operation does.
 """
 
 from __future__ import annotations
@@ -12,39 +21,76 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import llm
 
-from .const import DOMAIN
-from .store import MemoryStore, MemoryStoreError, UnboundStore
+from .const import DOMAIN, ENTRY_ID
+from .store import NO_BANK_MESSAGE, MemoryStore, MemoryStoreError
 
 
 class _MemoryTool(llm.Tool):
-    """Base for the memory write tools."""
+    """Base for the memory write tools, acting on the agent's bound banks."""
 
     integration = DOMAIN
 
-    def __init__(self, store: MemoryStore | UnboundStore) -> None:
-        self._store = store
+    def __init__(self, stores: list[MemoryStore]) -> None:
+        self._stores = stores
 
-    async def _call(self, operation) -> llm.ToolResult:
-        try:
-            result = await operation()
-        except MemoryStoreError as err:
-            return llm.ToolResult(error=True, data={"message": str(err)})
-        return llm.ToolResult(
-            data={
-                "result": "ok",
-                "usage": f"{len(result)}/{self._store.max_chars} characters",
-            }
+    @staticmethod
+    def _error(message: str) -> llm.ToolResult:
+        return llm.ToolResult(error=True, data={"message": message})
+
+    def _refuse_if_unbound(self) -> llm.ToolResult | None:
+        if not self._stores:
+            return self._error(NO_BANK_MESSAGE)
+        return None
+
+    def _resolve_bank(self, name: str) -> MemoryStore | llm.ToolResult:
+        """The named bank among this agent's banks."""
+        wanted = name.strip().lower()
+        matches = [store for store in self._stores if store.title.strip().lower() == wanted]
+        if not matches:
+            available = ", ".join(f"'{store.title}'" for store in self._stores) or "none"
+            return self._error(
+                f"No memory bank named '{name}'. Your banks are: {available}."
+            )
+        if len(matches) > 1:
+            return self._error(
+                f"Two of your memory banks are named '{name}'. A human must "
+                "rename one of them before you can write to it."
+            )
+        return matches[0]
+
+    def _resolve_entry(self, entry_id: str) -> MemoryStore | llm.ToolResult:
+        """The bank holding an entry id (ids are unique across the entry)."""
+        wanted = entry_id.strip()
+        for store in self._stores:
+            if store.find(wanted) is not None:
+                return store
+        known = ", ".join(
+            entry.get(ENTRY_ID, "?")
+            for store in self._stores
+            for entry in store.entries()
+        )
+        return self._error(f"No memory entry with id '{wanted}'. Known entries: {known or 'none'}.")
+
+    @staticmethod
+    def _usage(store: MemoryStore) -> str:
+        return (
+            f"{store.used()}/{store.max_chars} characters used "
+            f"in '{store.title}'."
         )
 
 
 class MemoryAddTool(_MemoryTool):
-    """Append a new durable fact to long-term memory."""
+    """Append a new durable fact to one of the agent's banks."""
 
     name = "memory_add"
-    description = "Add a new durable fact to your long-term memory."
+    description = (
+        "Add a new durable fact to one of your memory banks, named by the "
+        "bank argument. Add one fact per call."
+    )
     parameters = vol.Schema(
         {
             vol.Required("content"): vol.All(str, vol.Length(min=1)),
+            vol.Required("bank"): vol.All(str, vol.Length(min=1)),
         }
     )
     annotations = llm.ToolAnnotations(
@@ -57,24 +103,37 @@ class MemoryAddTool(_MemoryTool):
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
     ) -> llm.ToolResult:
-        return await self._call(
-            lambda: self._store.async_add(tool_input.tool_args["content"])
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        store = self._resolve_bank(tool_input.tool_args["bank"])
+        if isinstance(store, llm.ToolResult):
+            return store
+        try:
+            entry = await store.async_add(tool_input.tool_args["content"])
+        except MemoryStoreError as err:
+            return self._error(str(err))
+        return llm.ToolResult(
+            data={
+                "result": "added",
+                "id": entry[ENTRY_ID],
+                "usage": self._usage(store),
+            }
         )
 
 
-class MemoryReplaceTool(_MemoryTool):
-    """Replace an existing memory entry."""
+class MemoryUpdateTool(_MemoryTool):
+    """Rewrite one memory entry, keeping its id."""
 
-    name = "memory_replace"
+    name = "memory_update"
     description = (
-        "Replace an existing entry in your long-term memory. old_text must "
-        "match the existing memory exactly (copy it from the memory section "
-        "of your system prompt); it must identify exactly one entry."
+        "Rewrite a memory entry, identified by the id shown in the memory "
+        "section of your system prompt. Pass the complete new text of that "
+        "entry, not a fragment."
     )
     parameters = vol.Schema(
         {
-            vol.Required("old_text"): vol.All(str, vol.Length(min=1)),
-            vol.Required("new_text"): vol.All(str, vol.Length(min=1)),
+            vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
+            vol.Required("text"): vol.All(str, vol.Length(min=1)),
         }
     )
     annotations = llm.ToolAnnotations(
@@ -87,26 +146,31 @@ class MemoryReplaceTool(_MemoryTool):
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
     ) -> llm.ToolResult:
-        return await self._call(
-            lambda: self._store.async_replace(
-                tool_input.tool_args["old_text"],
-                tool_input.tool_args["new_text"],
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        store = self._resolve_entry(tool_input.tool_args["entry_id"])
+        if isinstance(store, llm.ToolResult):
+            return store
+        try:
+            await store.async_update(
+                tool_input.tool_args["entry_id"], tool_input.tool_args["text"]
             )
-        )
+        except MemoryStoreError as err:
+            return self._error(str(err))
+        return llm.ToolResult(data={"result": "updated", "usage": self._usage(store)})
 
 
 class MemoryRemoveTool(_MemoryTool):
-    """Delete an existing memory entry."""
+    """Delete one memory entry."""
 
     name = "memory_remove"
     description = (
-        "Delete an entry from your long-term memory. old_text must match the "
-        "existing entry exactly (copy it from the memory section of your "
-        "system prompt); it must identify exactly one entry."
+        "Delete a memory entry, identified by the id shown in the memory "
+        "section of your system prompt."
     )
     parameters = vol.Schema(
         {
-            vol.Required("old_text"): vol.All(str, vol.Length(min=1)),
+            vol.Required("entry_id"): vol.All(str, vol.Length(min=1)),
         }
     )
     annotations = llm.ToolAnnotations(
@@ -119,15 +183,22 @@ class MemoryRemoveTool(_MemoryTool):
         tool_input: llm.ToolInput,
         llm_context: llm.LLMContext,
     ) -> llm.ToolResult:
-        return await self._call(
-            lambda: self._store.async_remove(tool_input.tool_args["old_text"])
-        )
+        if (refused := self._refuse_if_unbound()) is not None:
+            return refused
+        store = self._resolve_entry(tool_input.tool_args["entry_id"])
+        if isinstance(store, llm.ToolResult):
+            return store
+        try:
+            await store.async_remove(tool_input.tool_args["entry_id"])
+        except MemoryStoreError as err:
+            return self._error(str(err))
+        return llm.ToolResult(data={"result": "removed", "usage": self._usage(store)})
 
 
-def memory_tools(store: MemoryStore | UnboundStore) -> list[llm.Tool]:
-    """All write tools for a store."""
+def memory_tools(stores: list[MemoryStore]) -> list[llm.Tool]:
+    """The write tools for the banks bound to one agent (empty list if none)."""
     return [
-        MemoryAddTool(store),
-        MemoryReplaceTool(store),
-        MemoryRemoveTool(store),
+        MemoryAddTool(stores),
+        MemoryUpdateTool(stores),
+        MemoryRemoveTool(stores),
     ]

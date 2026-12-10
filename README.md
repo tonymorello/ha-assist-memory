@@ -1,7 +1,7 @@
 # ha-assist-memory
 
 Per-agent long-term memory for Home Assistant assistants — modeled on the
-Hermes Agent memory system: a plain markdown file, always injected into the
+Hermes Agent memory system: a short list of facts, always injected into the
 system prompt, mutated through small tools, under a hard character cap.
 
 No database, no embeddings, no retrieval. Memory that matters is small enough
@@ -10,15 +10,15 @@ to carry at all times; memory too large to carry is not worth carrying.
 ## How it works
 
 Add the integration **once**, then add **memory banks**: each bank is a
-subentry created with "Add memory bank" — a name plus an assignment to a
-specific assistant. The integration registers a single API instance,
-**"Memory Management"** — the same shape ha-ai-memory used. At each turn the
-calling agent is matched to its assigned bank and served that bank's
-content:
+subentry created with "Add memory bank" — a name, an assignment to a specific
+assistant, and its own character cap. The integration registers a single API
+instance, **"Memory Management"** — the same shape ha-ai-memory used. At each
+turn the calling agent is matched to every bank assigned to it and served all
+of them in one prompt:
 
 | Instance id | UI name | What it gives the agent |
 | --- | --- | --- |
-| `memory` | **Memory Management** | Injects the agent's own memory file into its system prompt AND exposes the write tools. |
+| `memory` | **Memory Management** | Injects the agent's own memory into its system prompt AND exposes the write tools. |
 
 Home Assistant core appends an API instance's `api_prompt` to the system
 prompt of any conversation agent that selects it — so injection happens on
@@ -36,24 +36,33 @@ its memory** — the content lives in the bank itself and goes with it
 no bank get tools that explain how to add one; providers that don't pass an
 entity identity get no memory.
 
-- **Storage**: the memory content is a field of the bank subentry — HA's
-  own config storage is the record, included in core backups. No separate
-  files. Entries are separated by `§`; mutations are serialized with a
-  lock and validated before the subentry is updated.
-- **Cap**: hard character limit per bank (default 5000, adjustable in the
-  integration's options). Checked on the final state of every write — an
-  overflowing write fails and tells the agent to consolidate in one
-  operation. Nothing is ever silently truncated.
-- **Injection**: an agent with a bank always gets a framing header. With
-  content it is followed by the entries and a usage line
-  (`[Memory usage: 1240/5000 characters]`) so a crowded memory is visible and
-  actionable; an empty bank is introduced as empty, so the tools never arrive
-  without context. An agent with no bank gets no prompt at all.
+One agent may hold several banks — a personal one and a shared one, say. They
+are merged into a single prompt as labelled sections rather than one shadowing
+the other, and `memory_add` requires the destination by name, because guessing
+which subject a fact belongs to is a silent mistake.
+
+- **Storage**: memories are a list of objects on the bank subentry —
+  `{"id": "m1", "text": …, "created": …, "updated": …}`. HA's own config
+  storage is the record, included in core backups; no separate files.
+  Mutations are serialized with a lock and validated before the subentry is
+  updated. Ids are allocated across the whole entry and never reused, so
+  `m4` means one thing even when an agent holds several banks.
+- **Cap**: hard character limit **per bank** (default 5000, set when the bank
+  is created and editable in its own dialog). Checked on the final state of
+  every write — an overflowing write fails and tells the agent to consolidate
+  in one operation. Nothing is ever silently truncated. The cap budgets the
+  memory text itself, not the `- [m1]` markup we render around it.
+- **Injection**: an agent with banks always gets a framing header that
+  explains the sections and the ids. Each bank appears under its own name
+  with a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is
+  visible and actionable; an empty bank is introduced as empty, so the tools
+  never arrive without context. An agent with no bank gets no prompt at all.
 - **Tools** (available whenever memory is selected):
-  - `memory_add(content)` — append a durable fact.
-  - `memory_replace(old_text, new_text)` — exact-match replacement of one entry.
-  - `memory_remove(old_text)` — delete one entry.
-  All report current usage after each mutation.
+  - `memory_add(content, bank)` — append a durable fact to a named bank.
+  - `memory_update(entry_id, text)` — rewrite one entry by its id.
+  - `memory_remove(entry_id)` — delete one entry by its id.
+  Entries are addressed by id, not by matching their text, so an edit can't
+  quietly hit the wrong fact. All report current usage after each mutation.
 
 ## Setup
 
@@ -62,7 +71,8 @@ entity identity get no memory.
    agent identity comes from `llm_context.agent_id`, and banks are config
    subentries.
 2. Add the **Assist Memory** integration — one entry.
-3. Click **Add memory bank**: name it and pick the assistant it belongs to.
+3. Click **Add memory bank**: name it, pick the assistant it belongs to, and
+   set its character cap.
 4. In that assistant's configuration, select **Memory Management** in the
    **LLM APIs** field to enable its memory. Leave it unselected to keep the
    agent memoryless.
@@ -73,15 +83,15 @@ entity identity get no memory.
 
 - **Bank entities**: every memory bank gets its own device and sensor entity
   at creation, grouped under the bank in the UI. The state is the percentage
-  of the character cap in use; `used_chars`, `max_chars`, `entries`, and the
-  full `content` ride as attributes. Entities refresh on every mutation and
-  disappear with the bank. State changes fire ordinary `state_changed`
-  events, so automations can react to memory edits
-- **Editing**: the bank's settings dialog (gear → Edit) opens a two-step flow —
-  re-bind the agent, then edit the memory **prefilled with its current
-  content**. Config-flow forms can prefill; service dialogs structurally
-  cannot (schemas are static), so the human edit path lives here.
-- **Services**: `ha_assist_memory.set` replaces a bank's contents — the
+  of that bank's character cap in use; `used_chars`, `max_chars`, `entries`,
+  and the rendered `content` ride as attributes. Entities refresh on every
+  mutation and disappear with the bank. State changes fire ordinary
+  `state_changed` events, so automations can react to memory edits.
+- **Editing**: the bank's settings dialog (gear → Edit) changes its name, its
+  assigned assistant, and its cap. Memory itself is written by the agent's
+  tools or the `set` service; bank names must be unique within the integration
+  because they are the argument `memory_add` takes.
+- **Services**: `ha_assist_memory.set` replaces a bank's memories — the
   automation path. It offers a dropdown of the existing banks (kept live by
   re-registering when banks change) and a multiline content field. Human
   input is normalized: one fact per line (no need to type the `§` marker),
@@ -95,10 +105,12 @@ entity identity get no memory.
 - Write facts as short declarative statements ("User prefers concise
   answers"), not instructions to the assistant. Imperative phrasing reads as
   a standing directive in future turns.
-- The cap is the feature: it forces curation. When the memory fills, the
+- The cap is the feature: it forces curation. When a bank fills, the
   agent must merge or drop entries to add anything new.
 - A `USERS.md` counterpart (who the user is, separate from operational
-  notes) may come later; the scope model already supports it.
+  notes) may come later; several banks on one agent already provides the
+  separation, and an entry-level dialog would only duplicate what each bank
+  already owns.
 
 ## License
 

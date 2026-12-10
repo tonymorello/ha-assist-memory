@@ -166,15 +166,29 @@ class MemoryBankEntity(SensorEntity):
                 dev_reg.async_update_device(device.id, name=title)
 
     async def async_update(self) -> None:
-        content = self._manager.content_of(self._subentry_id)
-        cap = self._manager.max_chars()
-        used = len(content)
+        """Read usage from the bank's own store.
+
+        The store is the single source: the agent's tools, the service, and
+        this entity read the same list and the same cap, so the percentage
+        beside a cap cannot disagree with what a write is checked against.
+        """
+        try:
+            store = self._manager.store_for_bank(self._subentry_id)
+        except Exception:  # noqa: BLE001 - bank removed between updates
+            self._attr_native_value = None
+            self._attr_extra_state_attributes = {}
+            return
+
+        entries = store.entries()
+        content = store.rendered()
+        cap = store.max_chars
+        used = store.used()
         self._attr_native_value = min(100, round(used * 100 / cap)) if cap else 0
         self._attr_extra_state_attributes = {
             "bank": self._subentry_id,
             "used_chars": used,
             "max_chars": cap,
-            "entries": len(content.split("§")) if content else 0,
+            "entries": len(entries),
             "content": content,
         }
 

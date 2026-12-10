@@ -9,8 +9,19 @@ SUBENTRY_TYPE_BANK = "memory_bank"
 CONF_BOUND_ID = "agent_registry_id"
 CONF_AGENT_ENTITY_ID = "agent_entity_id"
 
-CONTENT_FIELD = "content"
-ENTRY_SEPARATOR = "\n§\n"
+# Memories are a list of objects, not free text:
+# [{"id": "m1", "text": "...", "created": "...", "updated": "..."}]
+CONF_MEMORIES = "memories"
+ENTRY_ID = "id"
+ENTRY_TEXT = "text"
+ENTRY_CREATED = "created"
+ENTRY_UPDATED = "updated"
+
+# Only read once, to upgrade a bank written before memories were structured.
+LEGACY_CONTENT_FIELD = "content"
+
+# Accepted when a human supplies several entries as text (the set service).
+ENTRY_SEPARATOR = "§"
 
 EVENT_MEMORY_UPDATED = "ha_assist_memory_updated"
 SERVICE_SET = "set"

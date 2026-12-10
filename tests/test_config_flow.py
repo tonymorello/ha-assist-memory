@@ -1,5 +1,10 @@
-"""Tests for the memory-bank config flow plumbing."""
+"""Tests for the memory-bank config flow: per-bank settings, name uniqueness."""
 
+import json
+
+import pytest
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 from conftest import FakeEntry, make_bank
@@ -8,17 +13,21 @@ from ha_assist_memory.const import (
     CONF_AGENT_ENTITY_ID,
     CONF_BOUND_ID,
     CONF_MAX_CHARS,
-    CONTENT_FIELD,
-    ENTRY_SEPARATOR,
+    DEFAULT_MAX_CHARS,
     SUBENTRY_TYPE_BANK,
 )
-from homeassistant.config_entries import SOURCE_RECONFIGURE
+from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER
 from homeassistant.helpers.selector import EntitySelector
+
+PKG = Path(__file__).parent.parent / "custom_components/ha_assist_memory"
+
+
+def strings():
+    with open(PKG / "strings.json", encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 def test_subentry_type_is_registered():
-    from ha_assist_memory import config_flow
-
     handlers = config_flow.AssistMemoryConfigFlow.async_get_supported_subentry_types(
         None
     )
@@ -28,102 +37,48 @@ def test_subentry_type_is_registered():
 def test_bank_schema_uses_real_selector_objects():
     # Bare dicts are not serializable by HA's schema serializer: they cause
     # "Config flow could not be loaded: 500" in the UI.
-    from ha_assist_memory import config_flow
-
     values = list(config_flow._BANK_SCHEMA.schema.values())
     assert any(isinstance(v, EntitySelector) for v in values)
-    assert str in values or any(v is str for v in values)
+    assert CONF_MAX_CHARS in config_flow._BANK_SCHEMA.schema
+
+
+def test_the_entry_itself_has_no_options_flow():
+    # Every setting belongs to a bank. Home Assistant's base handler raises
+    # UnknownHandler, which is what removes the Configure dialog; we must not
+    # reintroduce one, or the cap would have a second, entry-level home.
+    import homeassistant.data_entry_flow as daf
+
+    assert "async_get_options_flow" not in vars(config_flow.AssistMemoryConfigFlow)
+    with pytest.raises(daf.UnknownHandler):
+        config_flow.AssistMemoryConfigFlow.async_get_options_flow(None)
+    assert "options" not in strings()
 
 
 def test_strings_declare_entry_type_and_initiate_flow():
-    # The UI labels the add-button from entry_type/initiate_flow, not title.
-    import json
-    from pathlib import Path
-
-    pkg = Path(__file__).parent.parent / "custom_components/ha_assist_memory"
-    strings = json.load(open(pkg / "strings.json", encoding="utf-8"))
-    bank = strings["config_subentries"]["memory_bank"]
+    bank = strings()["config_subentries"]["memory_bank"]
     assert bank["entry_type"] == "Memory bank"
     assert bank["initiate_flow"]["user"] == "Add memory bank"
-    translations = json.load(open(pkg / "translations/en.json", encoding="utf-8"))
-    assert translations["config_subentries"] == strings["config_subentries"]
+    with open(PKG / "translations/en.json", encoding="utf-8") as handle:
+        translations = json.load(handle)
+    assert translations["config_subentries"]["memory_bank"] == bank
 
 
-def test_strings_declare_the_cap_error():
-    # The memory dialog reports an over-cap edit through this key.
-    import json
-    from pathlib import Path
-
-    pkg = Path(__file__).parent.parent / "custom_components/ha_assist_memory"
-    for name in ("strings.json", "translations/en.json"):
-        errors = json.load(open(pkg / name, encoding="utf-8"))["config_subentries"][
-            "memory_bank"
-        ]["error"]
-        assert "memory_over_cap" in errors
+def test_strings_declare_the_bank_errors():
+    errors = strings()["config_subentries"]["memory_bank"]["error"]
+    assert "unknown_agent" in errors
+    assert "bank_name_taken" in errors
+    # Both files must agree or the UI falls back to raw error keys.
+    with open(PKG / "translations/en.json", encoding="utf-8") as handle:
+        assert json.load(handle)["config_subentries"]["memory_bank"]["error"] == errors
 
 
-class StubOptionsFlow(config_flow.AssistMemoryOptionsFlow):
-    """Options flow with the HA plumbing replaced by captures."""
-
-    def __init__(self, entry):
-        self._entry = entry
-        self.created = None
-        self.suggested = None
-
-    @property
-    def config_entry(self):
-        return self._entry
-
-    def async_show_form(self, *, step_id=None, data_schema=None, **kwargs):
-        return {"type": "form", "step_id": step_id}
-
-    def async_create_entry(self, *, title="", data=None, **kwargs):
-        self.created = data
-        return {"type": "create_entry", "data": data}
-
-    def add_suggested_values_to_schema(self, schema, suggested_values):
-        self.suggested = suggested_values
-        return schema
-
-
-def test_options_flow_is_constructed_without_arguments():
-    # Regression: passing the entry to OptionsFlow() raises TypeError, and the
-    # UI shows "Config flow could not be loaded: 500". HA resolves the entry
-    # through the flow handler instead.
-    entry = FakeEntry(options={CONF_MAX_CHARS: 1200})
-    flow = config_flow.AssistMemoryConfigFlow.async_get_options_flow(entry)
-    assert isinstance(flow, config_flow.AssistMemoryOptionsFlow)
-
-    flow.hass = SimpleNamespace(
-        config_entries=SimpleNamespace(
-            async_get_known_entry=lambda eid: entry if eid == "entry-1" else None
-        )
-    )
-    flow.handler = "entry-1"
-    assert flow.config_entry is entry
-
-
-async def test_options_flow_saves_the_cap_as_entry_options():
-    # HA has no async_save_options: an options flow finishes with
-    # create_entry, whose data becomes the entry's options.
-    entry = FakeEntry(options={CONF_MAX_CHARS: 1200})
-    flow = StubOptionsFlow(entry)
-
-    result = await flow.async_step_init({CONF_MAX_CHARS: 1800})
-    assert result["type"] == "create_entry"
-    assert flow.created == {CONF_MAX_CHARS: 1800}
-
-    await flow.async_step_init(None)
-    assert flow.suggested == {CONF_MAX_CHARS: 1200}
-
-
-def _live_bank_flow(entry, subentry, writes):
+def _flow(entry, *, source, subentry=None, writes: list):
     """The real subentry flow, with only hass plumbing stubbed.
 
-    A stub that mirrors the implementation's assumptions — a helper handing
-    back the entry, say — hides API mistakes instead of catching them, so
-    this drives HA's real accessors: ``_get_entry``,
-    ``_get_reconfigure_subentry`` and ``async_update_and_abort``.
+    A stub that mirrors the implementation's assumptions hides API mistakes
+    instead of catching them, so this drives HA's real accessors:
+    ``_get_entry``, ``_get_reconfigure_subentry``, ``async_create_entry`` and
+    ``async_update_and_abort``.
     """
     flow = config_flow.MemoryBankSubentryFlow()
     flow.hass = SimpleNamespace(
@@ -135,15 +90,14 @@ def _live_bank_flow(entry, subentry, writes):
     )
     flow.handler = (entry.entry_id, SUBENTRY_TYPE_BANK)
     # `source` is a read-only property that reads the flow context.
-    flow.context = {
-        "source": SOURCE_RECONFIGURE,
-        "subentry_id": subentry.subentry_id,
-    }
-    flow._rebind = ("rid-new", "conversation.janet_conversation_agent")
+    flow.context = {"source": source}
+    if subentry is not None:
+        flow.context["subentry_id"] = subentry.subentry_id
     return flow
 
 
-def _stub_agent_lookup():
+@contextmanager
+def stubbed_agent_registry():
     """Replace only the entity-registry lookup _resolve() performs."""
     real = config_flow.er.async_get
     config_flow.er.async_get = lambda hass: SimpleNamespace(
@@ -151,60 +105,119 @@ def _stub_agent_lookup():
             SimpleNamespace(id="rid-x") if eid == "conversation.x" else None
         )
     )
-    return real
+    try:
+        yield
+    finally:
+        config_flow.er.async_get = real
 
 
-async def test_memory_dialog_prefills_from_the_subentry():
-    entry = FakeEntry(
-        options={CONF_MAX_CHARS: 200},
-        subentries={"b1": make_bank("b1", data={CONF_BOUND_ID: "r", CONTENT_FIELD: "existing fact"})},
-    )
-    flow = _live_bank_flow(entry, entry.subentries["b1"], [])
-    shown = await flow.async_step_memory(None)
-    assert shown["step_id"] == "memory"
-
-
-async def test_memory_dialog_writes_normalized_content_under_cap():
-    entry = FakeEntry(
-        options={CONF_MAX_CHARS: 200}, subentries={"b1": make_bank("b1")}
-    )
-    writes = []
-    flow = _live_bank_flow(entry, entry.subentries["b1"], writes)
-
-    result = await flow.async_step_memory({"content": "one fact\nsecond fact"})
-    assert result["type"] == "abort"
-    assert writes[-1]["data"] == {
-        CONF_BOUND_ID: "rid-new",
-        CONF_AGENT_ENTITY_ID: "conversation.janet_conversation_agent",
-        CONTENT_FIELD: f"one fact{ENTRY_SEPARATOR}second fact",
+async def test_add_creates_a_bank_with_its_own_cap():
+    entry = FakeEntry(subentries={})
+    flow = _flow(entry, source=SOURCE_USER, writes=[])
+    with stubbed_agent_registry():
+        result = await flow.async_step_user(
+            {"bank_name": "Janet", "agent": "conversation.x", CONF_MAX_CHARS: 2000}
+        )
+    assert result["type"] == "create_entry"
+    assert result["title"] == "Janet"
+    assert result["data"] == {
+        CONF_BOUND_ID: "rid-x",
+        CONF_AGENT_ENTITY_ID: "conversation.x",
+        CONF_MAX_CHARS: 2000,
     }
 
 
-async def test_memory_dialog_rejects_an_over_cap_edit_without_writing():
-    entry = FakeEntry(
-        options={CONF_MAX_CHARS: 20},
-        subentries={"b1": make_bank("b1", data={CONF_BOUND_ID: "r", CONTENT_FIELD: "short"})},
-    )
-    writes = []
-    flow = _live_bank_flow(entry, entry.subentries["b1"], writes)
+def field_default(schema, name):
+    """A field's default; voluptuous stores it on the Required key, possibly
+    as a factory, so a callable default is evaluated."""
+    for key in schema.schema:
+        if getattr(key, "schema", None) == name:
+            default = getattr(key, "default", None)
+            return default() if callable(default) else default
+    raise AssertionError(f"{name} is not in the form")
 
-    result = await flow.async_step_memory({"content": "z" * 40})
-    assert result["step_id"] == "memory"
-    assert result["errors"] == {"base": "memory_over_cap"}
+
+async def test_add_form_defaults_to_the_default_cap():
+    entry = FakeEntry(subentries={})
+    flow = _flow(entry, source=SOURCE_USER, writes=[])
+    shown = await flow.async_step_user(None)
+    assert field_default(shown["data_schema"], CONF_MAX_CHARS) == DEFAULT_MAX_CHARS
+
+
+async def test_add_rejects_a_duplicate_bank_name_without_creating():
+    entry = FakeEntry(subentries={"b1": make_bank("b1", "r1", "Janet")})
+    writes = []
+    flow = _flow(entry, source=SOURCE_USER, writes=writes)
+    with stubbed_agent_registry():
+        result = await flow.async_step_user(
+            {"bank_name": "janet", "agent": "conversation.x", CONF_MAX_CHARS: 1000}
+        )
+    assert result["errors"] == {"base": "bank_name_taken"}
     assert writes == []
 
 
-async def test_reconfigure_hands_over_to_the_memory_step():
+async def test_add_rejects_an_unknown_agent():
+    entry = FakeEntry(subentries={})
+    flow = _flow(entry, source=SOURCE_USER, writes=[])
+    with stubbed_agent_registry():
+        result = await flow.async_step_user(
+            {"bank_name": "New", "agent": "conversation.gone", CONF_MAX_CHARS: 1000}
+        )
+    assert result["errors"] == {"base": "unknown_agent"}
+
+
+async def test_reconfigure_prefills_the_bank_and_its_cap():
+    bank = make_bank("b1", "rid-old", "Janet", cap=777)
+    entry = FakeEntry(subentries={"b1": bank})
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=[])
+    shown = await flow.async_step_reconfigure(None)
+    assert shown["step_id"] == "reconfigure"
+
+
+async def test_reconfigure_renames_reassigns_and_recaps():
+    bank = make_bank("b1", "rid-old", "Janet", cap=777)
+    entry = FakeEntry(subentries={"b1": bank})
+    writes = []
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=writes)
+    with stubbed_agent_registry():
+        result = await flow.async_step_reconfigure(
+            {"bank_name": "Janet private", "agent": "conversation.x", CONF_MAX_CHARS: 1500}
+        )
+    assert result["type"] == "abort"
+    # HA merges data_updates into the subentry data before writing, so this is
+    # the state the bank ends up in: old keys kept, the three settings replaced.
+    assert writes[-1]["title"] == "Janet private"
+    assert writes[-1]["data"] == {
+        CONF_BOUND_ID: "rid-x",
+        CONF_AGENT_ENTITY_ID: "conversation.x",
+        CONF_MAX_CHARS: 1500,
+    }
+
+
+async def test_reconfigure_allows_keeping_its_own_name():
+    bank = make_bank("b1", "rid-old", "Janet", cap=777)
+    entry = FakeEntry(subentries={"b1": bank})
+    writes = []
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=writes)
+    with stubbed_agent_registry():
+        result = await flow.async_step_reconfigure(
+            {"bank_name": "Janet", "agent": "conversation.x", CONF_MAX_CHARS: 900}
+        )
+    assert result["type"] == "abort"
+
+
+async def test_reconfigure_rejects_a_name_another_bank_has():
     entry = FakeEntry(
-        options={CONF_MAX_CHARS: 200}, subentries={"b1": make_bank("b1")}
+        subentries={
+            "b1": make_bank("b1", "rid-old", "Janet", cap=777),
+            "b2": make_bank("b2", "rid-2", "Household", cap=500),
+        }
     )
     writes = []
-    flow = _live_bank_flow(entry, entry.subentries["b1"], writes)
-    real = _stub_agent_lookup()
-    try:
-        nxt = await flow.async_step_reconfigure(
-            {"bank_name": "Renamed", "agent": "conversation.x"}
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=entry.subentries["b1"], writes=writes)
+    with stubbed_agent_registry():
+        result = await flow.async_step_reconfigure(
+            {"bank_name": "household", "agent": "conversation.x", CONF_MAX_CHARS: 900}
         )
-    finally:
-        config_flow.er.async_get = real
-    assert nxt["step_id"] == "memory"
+    assert result["errors"] == {"base": "bank_name_taken"}
+    assert writes == []

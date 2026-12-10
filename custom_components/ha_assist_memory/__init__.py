@@ -11,13 +11,15 @@ is the record, part of the core config and of core backups. No flat files.
 
 At each turn the calling agent is identified by its conversation entity
 (core fills ``llm_context.agent_id``), looked up in the entity registry, and
-its registry id selects the bank, whose content is injected into the agent's
-system prompt and mutated through the write tools. Agents with no bank
-assigned are memoryless; agents that don't select the API are untouched.
+every bank bound to that registry id is merged into the agent's system prompt
+under one header. Agents with no bank assigned are memoryless; agents that
+don't select the API are untouched.
 
-Every bank is an entity showing usage of its character cap; the ``set``
-service offers the banks in a dropdown, and the bank settings dialog edits
-its memory prefilled with the current content.
+Memories are structured entries with stable ids, and each bank has its own
+character cap; a write that would overflow it fails instead of truncating.
+Every bank is an entity showing usage of its own cap; the ``set`` service
+offers the banks in a dropdown, and the bank settings dialog configures the
+bank itself (its memory is written through the service or the agent's tools).
 """
 
 from __future__ import annotations
@@ -39,13 +41,17 @@ from homeassistant.helpers.selector import (
 
 from .const import (
     CONF_BOUND_ID,
-    CONTENT_FIELD,
     DOMAIN,
     SERVICE_SET,
     SUBENTRY_TYPE_BANK,
 )
 from .llm_api import MemoryAPI
-from .store import MemoryStore, MemoryStoreError, resolve_max_chars
+from .store import (
+    MemoryStore,
+    MemoryStoreError,
+    upgrade_bank,
+    upgrade_entry_options,
+)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
@@ -71,17 +77,6 @@ class MemoryManager:
         self._hass = hass
         self._entry = entry
         self._stores: dict[str, MemoryStore] = {}
-
-    def max_chars(self) -> int:
-        """The configured character cap for every bank."""
-        return resolve_max_chars(self._entry)
-
-    def content_of(self, subentry_id: str) -> str:
-        """Current memory content of a bank (for its entity)."""
-        subentry = self._entry.subentries.get(subentry_id)
-        if subentry is None:
-            return ""
-        return subentry.data.get(CONTENT_FIELD, "")
 
     def _registry_entry(self, entity_id: str):
         """Entity registry entry for an id, or None.
@@ -111,31 +106,32 @@ class MemoryManager:
         platform = llm_context.platform or ""
         return platform if platform.startswith("conversation.") else None
 
-    def bank_for_call(self, call_agent_id: str | None) -> ConfigSubentry | None:
-        """The bank assigned to a conversation agent entity, by registry id."""
+    def banks_for_call(self, call_agent_id: str | None) -> list[ConfigSubentry]:
+        """Every bank assigned to a conversation agent entity, by registry id.
+
+        An agent may hold more than one bank — deliberately, for example a
+        personal bank and a household one. They are merged into one prompt
+        rather than shadowing each other, and writes name a bank explicitly.
+        """
         if not call_agent_id:
-            return None
+            return []
         reg_entry = self._registry_entry(call_agent_id)
         if reg_entry is None:
-            return None
-        for subentry in self._entry.subentries.values():
-            if (
-                subentry.subentry_type == SUBENTRY_TYPE_BANK
-                and subentry.data.get(CONF_BOUND_ID) == reg_entry.id
-            ):
-                return subentry
-        return None
+            return []
+        return [
+            subentry
+            for subentry in self._entry.subentries.values()
+            if subentry.subentry_type == SUBENTRY_TYPE_BANK
+            and subentry.data.get(CONF_BOUND_ID) == reg_entry.id
+        ]
 
-    def store_for_call(self, call_agent_id: str | None) -> MemoryStore | None:
-        """The calling agent's bank store, or None when no bank matches."""
-        bank = self.bank_for_call(call_agent_id)
-        if bank is None:
-            return None
-        return self._store_for(bank)
+    def stores_for_call(self, call_agent_id: str | None) -> list[MemoryStore]:
+        """The calling agent's bank stores, in creation order."""
+        return [self._store_for(bank) for bank in self.banks_for_call(call_agent_id)]
 
-    def store_for_context(self, llm_context: llm.LLMContext) -> MemoryStore | None:
-        """The calling agent's store, resolved from the LLM context."""
-        return self.store_for_call(self.caller_identity(llm_context))
+    def stores_for_context(self, llm_context: llm.LLMContext) -> list[MemoryStore]:
+        """The calling agent's stores, resolved from the LLM context."""
+        return self.stores_for_call(self.caller_identity(llm_context))
 
     def _store_for(self, subentry: ConfigSubentry) -> MemoryStore:
         """One store per bank, reused so its lock serialises that bank's writes."""
@@ -160,7 +156,7 @@ class MemoryManager:
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
-            await self.store_for_bank(call.data["bank"]).async_set(
+            await self.store_for_bank(call.data["bank"]).async_replace_all(
                 call.data["content"]
             )
         except MemoryStoreError as err:
@@ -205,6 +201,13 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> bool:
     """Register the API, sensors, and services for this entry."""
+    # Banks written before memories were structured, and before each bank had
+    # a cap of its own, are upgraded once here — before anything reads them.
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type == SUBENTRY_TYPE_BANK:
+            upgrade_bank(hass, entry, subentry)
+    upgrade_entry_options(hass, entry)
+
     manager = MemoryManager(hass, entry)
     api = MemoryAPI(hass, manager)
     unregister: Callable[[], None] = llm.async_register_api(hass, api)

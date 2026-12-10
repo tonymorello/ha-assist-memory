@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Assist Memory",
-        "description": "Long-term memory for conversation assistants, kept in memory banks inside Home Assistant's own configuration. After adding this integration, click \"Add memory bank\" to name a bank and assign it to an assistant. Select \"Memory Management\" in that assistant's OWN LLM API settings to enable its memory: the bank content is injected into its prompt on every turn and memory tools let it update the memory. Assignments survive agent renames.",
+        "description": "Long-term memory for conversation assistants, kept in memory banks inside Home Assistant's own configuration. After adding this integration, click \"Add memory bank\" to name a bank, assign it to an assistant, and give it a size. Select \"Memory Management\" in that assistant's OWN LLM API settings to enable its memory: the bank content is injected into its prompt on every turn and memory tools let it update the memory. Assignments survive agent renames.",
         "data": {}
       }
     },
@@ -21,57 +21,41 @@
       "step": {
         "user": {
           "title": "Add memory bank",
-          "description": "Name the bank and assign it to an assistant. The assignment survives renames of the agent, the bank, or the underlying integration.",
+          "description": "Name the bank, assign it to an assistant, and set how much it may hold. The assignment survives renames of the agent, the bank, or the underlying integration. An assistant can hold more than one bank; each keeps its own size.",
           "data": {
             "bank_name": "Memory bank name",
-            "agent": "Assigned assistant"
+            "agent": "Assigned assistant",
+            "max_chars": "Maximum characters"
           }
         },
         "reconfigure": {
           "title": "Edit memory bank",
-          "description": "Reassign this bank to a different assistant. Renaming changes only the label; the memory stays with the bank.",
+          "description": "Rename this bank, reassign it to a different assistant, or change its size. Renaming changes only the label — and the name the assistant uses to write to this bank; the memory stays with the bank.",
           "data": {
             "bank_name": "Memory bank name",
-            "agent": "Assigned assistant"
-          }
-        },
-        "memory": {
-          "title": "Edit memory",
-          "description": "The bank's current contents, ready to edit. One fact per line, or separate entries with the section marker (§); empty lines and control characters are dropped. The character cap applies.",
-          "data": {
-            "content": "Contents"
+            "agent": "Assigned assistant",
+            "max_chars": "Maximum characters"
           }
         }
       },
       "error": {
         "unknown_agent": "That assistant is not in the entity registry. Pick a configured conversation agent.",
-        "memory_over_cap": "This memory is over the character cap. Shorten or merge entries so it fits — the cap is set under Assist Memory options."
+        "bank_name_taken": "Another memory bank already has that name. The assistant addresses banks by name, so each bank needs its own."
       }
     }
   },
   "services": {
     "set": {
       "name": "Set memory contents",
-      "description": "Replaces a memory bank's contents. Prefer editing the bank directly in its settings dialog, which shows the current content ready to edit; this service is for automations. Entries are separated by the section marker and the character cap is enforced; deleting a bank deletes its memory.",
+      "description": "Replaces a memory bank's contents. Each non-empty line becomes a memory entry with a new id, or separate entries with the section marker (§); empty lines and control characters are dropped. The bank's character cap is enforced; deleting a bank deletes its memory. Use this for automations — the assistant writes its own entries with the memory tools.",
       "fields": {
         "content": {
           "name": "Contents",
-          "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (§); empty lines and control characters are dropped."
+          "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (§)."
         },
         "bank": {
           "name": "Memory bank",
           "description": "One of the existing memory banks."
-        }
-      }
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Assist Memory options",
-        "description": "The character cap applies to every memory bank.",
-        "data": {
-          "max_chars": "Maximum characters per memory bank (cap)"
         }
       }
     }

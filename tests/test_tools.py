@@ -1,4 +1,4 @@
-"""Tests for the memory write tools."""
+"""Tests for the memory write tools: named banks and id-addressed entries."""
 
 import pytest
 
@@ -10,14 +10,24 @@ from homeassistant.helpers import llm
 
 
 @pytest.fixture
-def store(hass_stub):
-    entry = FakeEntry(subentries={"b1": make_bank("b1")})
-    return MemoryStore(hass_stub, entry, "b1", lambda: 100)
+def entry(hass_stub):
+    return FakeEntry(
+        subentries={
+            "b1": make_bank("b1", "rid-j", "janet", cap=100),
+            "b2": make_bank("b2", "rid-j", "household", cap=100),
+        }
+    )
 
 
 @pytest.fixture
-def tools(store):
-    return memory_tools(store)
+def stores(hass_stub, entry):
+    """One agent holding two banks."""
+    return [MemoryStore(hass_stub, entry, "b1"), MemoryStore(hass_stub, entry, "b2")]
+
+
+@pytest.fixture
+def tools(stores):
+    return memory_tools(stores)
 
 
 @pytest.fixture
@@ -39,44 +49,143 @@ def llm_context():
     )
 
 
-async def test_memory_add_succeeds_and_reports_usage(tools, tool_input, llm_context, store):
-    add = tools[0]
-    result = await add.async_call(None, tool_input("memory_add", {"content": "house rule: lights off after 10"}), llm_context)
+def tool(names, name):
+    return next(t for t in names if t.name == name)
+
+
+async def test_add_requires_a_bank_and_reports_the_new_id(
+    tools, tool_input, llm_context, stores
+):
+    add = tool(tools, "memory_add")
+    result = await add.async_call(
+        None,
+        tool_input(
+            "memory_add", {"content": "house rule: lights off after 10", "bank": "janet"}
+        ),
+        llm_context,
+    )
     assert result.error is False
-    assert result.data["result"] == "ok"
-    assert result.data["usage"].endswith("/100 characters")
-    assert "house rule" in await store.async_read()
+    assert result.data["id"] == "m1"
+    assert result.data["usage"] == "31/100 characters used in 'janet'."
+    assert stores[0].entries()[0]["text"] == "house rule: lights off after 10"
+    assert stores[1].entries() == []
 
 
-async def test_memory_add_over_cap_returns_error(tools, tool_input, llm_context, store):
-    result = await tools[0].async_call(None, tool_input("memory_add", {"content": "x" * 120}), llm_context)
+async def test_bank_name_is_matched_case_insensitively(
+    tools, tool_input, llm_context, stores
+):
+    result = await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "a fact", "bank": "HouseHold"}),
+        llm_context,
+    )
+    assert result.error is False
+    assert stores[1].entries()[0]["text"] == "a fact"
+
+
+async def test_unknown_bank_names_the_ones_this_agent_has(
+    tools, tool_input, llm_context
+):
+    result = await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "a fact", "bank": "garden"}),
+        llm_context,
+    )
+    assert result.error is True
+    assert "No memory bank named 'garden'" in result.data["message"]
+    assert "'janet'" in result.data["message"] and "'household'" in result.data["message"]
+
+
+async def test_duplicate_bank_names_are_refused_not_guessed(
+    hass_stub, tool_input, llm_context
+):
+    entry = FakeEntry(
+        subentries={
+            "b1": make_bank("b1", "rid-j", "notes", cap=100),
+            "b2": make_bank("b2", "rid-j", "Notes", cap=100),
+        }
+    )
+    tools = memory_tools(
+        [MemoryStore(hass_stub, entry, "b1"), MemoryStore(hass_stub, entry, "b2")]
+    )
+    result = await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "a fact", "bank": "notes"}),
+        llm_context,
+    )
+    assert result.error is True
+    assert "rename" in result.data["message"]
+
+
+async def test_add_over_cap_returns_the_consolidation_hint(
+    tools, tool_input, llm_context
+):
+    result = await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "x" * 120, "bank": "janet"}),
+        llm_context,
+    )
     assert result.error is True
     assert "Memory is full" in result.data["message"]
 
 
-async def test_memory_replace_roundtrip(tools, tool_input, llm_context, store):
-    await tools[0].async_call(None, tool_input("memory_add", {"content": "wake word is Janet"}), llm_context)
-    result = await tools[1].async_call(
+async def test_update_and_remove_find_the_right_bank(
+    tools, tool_input, llm_context, stores
+):
+    await tool(tools, "memory_add").async_call(
         None,
-        tool_input("memory_replace", {"old_text": "Janet", "new_text": "Jarvis"}),
+        tool_input("memory_add", {"content": "wake word is Janet", "bank": "janet"}),
         llm_context,
     )
-    assert result.error is False
-    assert "Jarvis" in await store.async_read()
-
-
-async def test_memory_remove_roundtrip(tools, tool_input, llm_context, store):
-    await tools[0].async_call(None, tool_input("memory_add", {"content": "temp note"}), llm_context)
-    result = await tools[2].async_call(None, tool_input("memory_remove", {"old_text": "temp note"}), llm_context)
-    assert result.error is False
-    assert await store.async_read() == ""
-
-
-async def test_replace_missing_target_returns_tool_error(tools, tool_input, llm_context):
-    result = await tools[1].async_call(
+    await tool(tools, "memory_add").async_call(
         None,
-        tool_input("memory_replace", {"old_text": "nothing here", "new_text": "x"}),
+        tool_input("memory_add", {"content": "bins go out Wednesday", "bank": "household"},),
+        llm_context,
+    )
+
+    # m2 lives in the second bank; the id is enough to find it.
+    updated = await tool(tools, "memory_update").async_call(
+        None,
+        tool_input("memory_update", {"entry_id": "m2", "text": "bins go out Thursday"}),
+        llm_context,
+    )
+    assert updated.error is False
+    assert stores[1].entries()[0]["text"] == "bins go out Thursday"
+    assert stores[0].entries()[0]["text"] == "wake word is Janet"
+
+    removed = await tool(tools, "memory_remove").async_call(
+        None, tool_input("memory_remove", {"entry_id": "m1"}), llm_context
+    )
+    assert removed.error is False
+    assert stores[0].entries() == []
+    # The other bank keeps its own entry, untouched by a write addressed to m1.
+    assert len(stores[1].entries()) == 1
+
+
+async def test_unknown_entry_id_lists_what_exists(tools, tool_input, llm_context, stores):
+    await tool(tools, "memory_add").async_call(
+        None,
+        tool_input("memory_add", {"content": "a known fact", "bank": "janet"}),
+        llm_context,
+    )
+    result = await tool(tools, "memory_update").async_call(
+        None,
+        tool_input("memory_update", {"entry_id": "m9", "text": "anything"}),
         llm_context,
     )
     assert result.error is True
-    assert "not found" in result.data["message"]
+    assert "Known entries: m1" in result.data["message"]
+
+
+async def test_no_bank_at_all_explains_itself(hass_stub, tool_input, llm_context):
+    tools = memory_tools([])
+    for name, args in (
+        ("memory_add", {"content": "x", "bank": "janet"}),
+        ("memory_update", {"entry_id": "m1", "text": "x"}),
+        ("memory_remove", {"entry_id": "m1"}),
+    ):
+        result = await tool(tools, name).async_call(
+            None, tool_input(name, args), llm_context
+        )
+        assert result.error is True
+        assert "No memory bank is assigned" in result.data["message"]

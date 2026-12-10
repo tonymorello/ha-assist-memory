@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components"
 
 from ha_assist_memory.const import (  # noqa: E402
     CONF_BOUND_ID,
+    CONF_MAX_CHARS,
     SUBENTRY_TYPE_BANK,
 )
 from ha_assist_memory.store import MemoryStore  # noqa: E402
@@ -29,14 +30,18 @@ class FakeEntry:
         self.update_listeners = []
 
 
-def make_bank(subentry_id, bound_id="rid-1", title="bank", data=None):
+def make_bank(subentry_id, bound_id="rid-1", title="bank", data=None, cap=None):
+    """A bank subentry; ``cap`` is its own limit, as it is in real storage."""
     if data is None:
         data = {CONF_BOUND_ID: bound_id}
+    data = dict(data)
+    if cap is not None:
+        data.setdefault(CONF_MAX_CHARS, cap)
     return SimpleNamespace(
         subentry_id=subentry_id,
         subentry_type=SUBENTRY_TYPE_BANK,
         title=title,
-        data=dict(data),
+        data=data,
     )
 
 
@@ -54,6 +59,15 @@ class FakeHass:
             subentry.title = title
         return True
 
+    def update_entry(self, entry, *, data=_UNDEFINED, options=_UNDEFINED, title=_UNDEFINED):
+        if data is not _UNDEFINED:
+            entry.data = dict(data)
+        if options is not _UNDEFINED:
+            entry.options = dict(options)
+        if title is not _UNDEFINED:
+            entry.title = title
+        return True
+
 
 @pytest.fixture
 def hass_stub():
@@ -61,14 +75,17 @@ def hass_stub():
     return SimpleNamespace(
         events=fake.events,
         bus=SimpleNamespace(async_fire=fake.fire),
-        config_entries=SimpleNamespace(async_update_subentry=fake.update_subentry),
+        config_entries=SimpleNamespace(
+            async_update_subentry=fake.update_subentry,
+            async_update_entry=fake.update_entry,
+        ),
         config=SimpleNamespace(config_dir="/unused"),
     )
 
 
 @pytest.fixture
 def bank():
-    return make_bank("b1")
+    return make_bank("b1", cap=200)
 
 
 @pytest.fixture
@@ -78,4 +95,4 @@ def entry(bank):
 
 @pytest.fixture
 def store(hass_stub, entry):
-    return MemoryStore(hass_stub, entry, "b1", lambda: 200)
+    return MemoryStore(hass_stub, entry, "b1")
