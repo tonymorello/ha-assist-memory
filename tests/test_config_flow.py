@@ -15,6 +15,8 @@ from ha_assist_memory.const import (
     CONF_AGENT_ENTITY_ID,
     CONF_BANK_TYPE,
     CONF_BOUND_ID,
+    CONF_DESCRIPTION,
+    MAX_BANK_DESCRIPTION,
     CONF_MAX_CHARS,
     DEFAULT_MAX_CHARS,
     SUBENTRY_TYPE_BANK,
@@ -142,6 +144,7 @@ async def test_add_creates_a_bank_with_its_own_cap():
         CONF_AGENT_ENTITY_ID: "conversation.x",
         CONF_BANK_TYPE: BANK_TYPE_OPERATIONAL,
         CONF_MAX_CHARS: 2000,
+        CONF_DESCRIPTION: "",
     }
 
 
@@ -252,6 +255,7 @@ async def test_reconfigure_renames_reassigns_and_recaps():
         CONF_AGENT_ENTITY_ID: "conversation.x",
         CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
         CONF_MAX_CHARS: 1500,
+        CONF_DESCRIPTION: "",
     }
 
 
@@ -292,3 +296,50 @@ async def test_reconfigure_rejects_a_name_another_bank_has():
         )
     assert result["errors"] == {"base": "bank_name_taken"}
     assert writes == []
+
+
+def test_the_description_field_is_capped_by_the_schema():
+    """The schema is the only place the limit lives. It is also the field the
+    form validates against, so a long note is refused before the step runs."""
+    field = config_flow._BANK_SCHEMA.schema[CONF_DESCRIPTION]
+    assert field("") == ""
+    assert field("  Household run  ") == "Household run"
+    assert field("a" * MAX_BANK_DESCRIPTION) == "a" * MAX_BANK_DESCRIPTION
+    with pytest.raises(Exception) as exc:
+        field("a" * (MAX_BANK_DESCRIPTION + 1))
+    assert "description_too_long" in str(exc.value)
+
+
+def test_the_description_is_labelled_and_explained():
+    steps = strings()["config_subentries"]["memory_bank"]["step"]
+    for step_id in ("user", "reconfigure"):
+        assert steps[step_id]["data"][CONF_DESCRIPTION]
+        assert steps[step_id]["data_descriptions"][CONF_DESCRIPTION]
+    assert strings()["config_subentries"]["memory_bank"]["error"]["description_too_long"]
+
+
+async def test_add_stores_what_belongs_in_the_bank():
+    entry = FakeEntry(subentries={})
+    created = []
+    flow = _flow(entry, source=SOURCE_USER, writes=created)
+    with stubbed_agent_registry():
+        result = await flow.async_step_user(
+            {
+                "bank_name": "Household",
+                "agent": "conversation.x",
+                CONF_BANK_TYPE: BANK_TYPE_KNOWLEDGE,
+                CONF_MAX_CHARS: 1500,
+                CONF_DESCRIPTION: "  How the household is run  ",
+            }
+        )
+    assert result["data"][CONF_DESCRIPTION] == "How the household is run"
+
+
+async def test_reconfigure_prefills_the_description_it_already_has():
+    bank = make_bank("b1", "rid-old", "Household", description="How the household is run")
+    entry = FakeEntry(subentries={"b1": bank})
+    flow = _flow(entry, source=SOURCE_RECONFIGURE, subentry=bank, writes=[])
+    shown = await flow.async_step_reconfigure(None)
+    assert suggested_value(shown["data_schema"], CONF_DESCRIPTION) == (
+        "How the household is run"
+    )

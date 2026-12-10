@@ -58,6 +58,12 @@ CONF_CONTENT = "content"
 CONF_TEXT = "text"
 CONF_QUERY = "query"
 
+# A one-line note on what belongs in a bank, written by its owner and shown to
+# the agent so it can choose where a fact goes. Deliberately short: it is a
+# routing hint, not memory, and it is paid for on every prompt.
+CONF_DESCRIPTION = "description"
+MAX_BANK_DESCRIPTION = 200
+
 # A move names where the entry is and where it goes; one field per bank, so a
 # call can't be read two ways.
 CONF_TARGET_BANK_ID = "target_memory_bank_id"

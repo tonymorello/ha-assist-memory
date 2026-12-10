@@ -26,18 +26,32 @@ _PROMPT_HEADER = (
     "worth remembering across conversations — not moods, not one-off details. "
     "Each entry is addressed by the id in brackets, used with memory_update and "
     "memory_remove; memory_add names the bank to write to, and memory_move "
-    "relocates an entry between banks. A bank marked empty is yours to fill: a "
-    "fact that belongs there goes there, not to the nearest bank that happens "
-    "to have room."
+    "relocates an entry between banks."
+)
+
+# Said once, and only when something actually distinguishes the banks: without
+# a description or an empty bank, this would be advice about nothing.
+_ROUTING_NOTE = (
+    " Write a fact where it belongs: a bank's description says what belongs in "
+    "it, and a bank marked empty is yours to fill — not the nearest bank "
+    "that happens to have room."
 )
 
 # An empty bank is stated as a place to write, not merely as nothing: the point
 # of listing it is that the agent can use it. How memory_add works is stated
 # once in the header, not repeated per bank.
 _EMPTY_BANK_SECTION = (
-    "## Bank: {title} (empty)\nNothing stored yet — write facts here with "
-    "memory_add."
+    "## Bank: {title} (empty){description}\nNothing stored yet — write "
+    "facts here with memory_add."
 )
+
+# The owner's own words about what a bank is for, shown wherever the bank is
+# named. This is the routing hint: it is what makes "household" and "work"
+# distinguishable to an agent deciding where a fact goes.
+# The same words, shaped for where they are shown: a bank section can hold a
+# line of its own, a list entry has to stay on one line.
+_DESCRIBED_SECTION = "\nWhat belongs here: {description}"
+_DESCRIBED_LINE = " — {description}"
 
 # Naming a knowledge bank is the whole point: an agent that does not know a
 # bank exists will neither search it nor write to it. The list states only what
@@ -53,8 +67,16 @@ _KNOWLEDGE_POINTER = (
     "as the ones above do."
 )
 
-_KNOWLEDGE_LINE = '- "{title}" ({count})'
-_KNOWLEDGE_EMPTY_LINE = '- "{title}" (empty)'
+_KNOWLEDGE_LINE = '- "{title}" ({count}){description}'
+_KNOWLEDGE_EMPTY_LINE = '- "{title}" (empty){description}'
+
+
+def described(store, *, inline: bool = False) -> str:
+    """The bank's own description, or nothing when it has none."""
+    if not store.description:
+        return ""
+    template = _DESCRIBED_LINE if inline else _DESCRIBED_SECTION
+    return template.format(description=store.description)
 
 
 def count_phrase(count: int) -> str:
@@ -66,7 +88,7 @@ def count_phrase(count: int) -> str:
 def bank_section(store) -> str:
     """One bank inside the merged memory section."""
     return (
-        f"## Bank: {store.title}\n"
+        f"## Bank: {store.title}{described(store)}\n"
         f"{store.rendered()}\n"
         f"[Usage: {store.used()}/{store.max_chars} characters]"
     )
@@ -78,9 +100,15 @@ def knowledge_pointer(stores) -> str:
     for store in stores:
         count = len(store.entries())
         lines.append(
-            _KNOWLEDGE_LINE.format(title=store.title, count=count_phrase(count))
+            _KNOWLEDGE_LINE.format(
+                title=store.title,
+                count=count_phrase(count),
+                description=described(store, inline=True),
+            )
             if count
-            else _KNOWLEDGE_EMPTY_LINE.format(title=store.title)
+            else _KNOWLEDGE_EMPTY_LINE.format(
+                title=store.title, description=described(store, inline=True)
+            )
         )
     return _KNOWLEDGE_POINTER.format(entries="\n".join(lines))
 
@@ -106,13 +134,19 @@ class MemoryAPI(llm.API):
             )
 
         parts: list[str] = [_PROMPT_HEADER]
+        # Routing advice, present only when the banks actually differ: a
+        # description or an empty bank is what the sentence is about.
+        if any(store.description or not store.entries() for store in stores):
+            parts[0] += _ROUTING_NOTE
         for store in stores:
             if store.bank_type == BANK_TYPE_KNOWLEDGE:
                 continue
             parts.append(
                 bank_section(store)
                 if store.entries()
-                else _EMPTY_BANK_SECTION.format(title=store.title)
+                else _EMPTY_BANK_SECTION.format(
+                    title=store.title, description=described(store)
+                )
             )
         knowledge = [
             store for store in stores if store.bank_type == BANK_TYPE_KNOWLEDGE

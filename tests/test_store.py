@@ -21,6 +21,7 @@ from ha_assist_memory.const import (
 from ha_assist_memory.store import (
     MemoryStore,
     MemoryStoreError,
+    bank_description,
     bank_max_chars,
     check_cap,
     move_entry,
@@ -487,3 +488,14 @@ async def test_a_move_reports_both_banks_to_the_event_bus(pair, hass_stub):
         event[1]["bank"] for event in hass_stub.events if event[0] == EVENT_MEMORY_UPDATED
     }
     assert banks == {"b1", "b2"}
+
+
+def test_a_bank_with_no_description_reads_as_an_empty_one():
+    assert bank_description(make_bank("b1")) == ""
+
+
+def test_a_description_is_flattened_to_one_line():
+    """It is shown inline in a prompt, so paragraphs typed into the dialog must
+    not arrive as a block of text."""
+    bank = make_bank("b1", description="  Household run\n  and its  members  ")
+    assert bank_description(bank) == "Household run and its members"

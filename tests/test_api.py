@@ -8,7 +8,12 @@ import pytest
 
 from conftest import FakeEntry, make_bank
 from ha_assist_memory import MemoryManager, bank_options, entry_options
-from ha_assist_memory.const import CONF_MAX_CHARS, CONF_MEMORIES
+from ha_assist_memory.const import (
+    BANK_TYPE_KNOWLEDGE,
+    CONF_DESCRIPTION,
+    CONF_MAX_CHARS,
+    CONF_MEMORIES,
+)
 from ha_assist_memory.llm_api import MemoryAPI
 
 from homeassistant.helpers import llm
@@ -389,7 +394,7 @@ async def test_an_empty_knowledge_bank_is_offered_as_a_place_to_write(api, entry
     assert '- "household" (empty)' in instance.api_prompt
     # The invitation to write is stated once, in the header, for every empty
     # bank rather than rewritten per line.
-    assert "A bank marked empty is yours to fill" in instance.api_prompt
+    assert "a bank marked empty is yours to fill" in instance.api_prompt
 
 
 @NO_AGENT_ID
@@ -476,3 +481,95 @@ async def test_the_agent_is_offered_the_read_and_move_tools(api, manager):
         "memory_list",
         "memory_move",
     }
+
+
+@NO_AGENT_ID
+async def test_a_bank_description_is_shown_with_the_bank(api, manager, entry):
+    """The owner's note about what a bank is for is the only thing that tells
+    an agent where a fact goes, so it appears inside the bank's own section."""
+    entry.subentries["b1"].data[CONF_DESCRIPTION] = (
+        "How the household is run and its members"
+    )
+    await manager.store_for_bank("b1").async_add("The recycling goes out on Tuesday")
+    instance = await api.async_get_api_instance(
+        llm_context(agent_id="conversation.janet_conversation_agent")
+    )
+    assert (
+        "## Bank: janet\nWhat belongs here: How the household is run and its members\n"
+        in instance.api_prompt
+    )
+
+
+@NO_AGENT_ID
+async def test_a_knowledge_bank_description_is_named_with_it(api, entry):
+    """A knowledge bank is never shown, so its description is the only way an
+    agent can tell it apart from the other banks it is being pointed at."""
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    entry.subentries["b2"].data[CONF_DESCRIPTION] = "Errands, bins, and who does what"
+    instance = await api.async_get_api_instance(
+        llm_context(agent_id="conversation.janet_conversation_agent")
+    )
+    assert '- "household" (empty) — Errands, bins, and who does what' in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_a_filled_knowledge_bank_keeps_its_description_with_the_count(
+    api, manager, entry
+):
+    typed(entry, "b2", BANK_TYPE_KNOWLEDGE)
+    entry.subentries["b2"].data[CONF_DESCRIPTION] = "Errands, bins, and who does what"
+    await manager.store_for_bank("b2").async_add("The recycling goes out on Tuesday")
+    instance = await api.async_get_api_instance(
+        llm_context(agent_id="conversation.janet_conversation_agent")
+    )
+    assert '- "household" (1 entry) — Errands, bins, and who does what' in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_a_bank_without_a_description_adds_no_padding(api, manager, entry):
+    janet = manager.stores_for_call("conversation.janet_conversation_agent")
+    for store in janet:
+        await store.async_add("a fact each")
+    instance = await api.async_get_api_instance(
+        llm_context(agent_id="conversation.janet_conversation_agent")
+    )
+    assert "What belongs here" not in instance.api_prompt
+
+
+@NO_AGENT_ID
+async def test_the_routing_note_is_stated_once_and_only_when_it_matters(
+    api, manager, entry
+):
+    """Nothing without a reason: filled and undescribed banks get no advice about
+    choosing between them. One description is enough to make the advice true."""
+    janet = manager.stores_for_call("conversation.janet_conversation_agent")
+    for store in janet:
+        await store.async_add("a fact each")
+    plain = (
+        await api.async_get_api_instance(
+            llm_context(agent_id="conversation.janet_conversation_agent")
+        )
+    ).api_prompt
+    assert plain.count("not the nearest bank") == 0
+
+    entry.subentries["b2"].data[CONF_DESCRIPTION] = "Errands and bins"
+    described = (
+        await api.async_get_api_instance(
+            llm_context(agent_id="conversation.janet_conversation_agent")
+        )
+    ).api_prompt
+    assert described.count("not the nearest bank") == 1
+
+
+@NO_AGENT_ID
+async def test_an_empty_bank_still_says_what_it_is_for(api, entry):
+    """An empty bank with a purpose is the clearest case of all: the agent
+    knows both that it is empty and what belongs in it."""
+    entry.subentries["b2"].data[CONF_DESCRIPTION] = "Errands, bins, and who does what"
+    instance = await api.async_get_api_instance(
+        llm_context(agent_id="conversation.janet_conversation_agent")
+    )
+    assert (
+        "## Bank: household (empty)\nWhat belongs here: Errands, bins, and who does what"
+        in instance.api_prompt
+    )

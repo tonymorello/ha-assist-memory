@@ -14,7 +14,8 @@ the prompt and is found on demand by keyword matching, which is explainable
 
 Add the integration **once**, then add **memory banks**: each bank is a
 subentry created with "Add memory bank" — a name, an assignment to a specific
-assistant, a type, and its own character cap. The integration registers a single API
+assistant, a type, its own character cap, and an optional note about what
+belongs in it. The integration registers a single API
 instance, **"Memory Management"** — the same shape ha-ai-memory used. At each
 turn the calling agent is matched to every bank assigned to it and served all
 of them in one prompt:
@@ -60,14 +61,21 @@ which subject a fact belongs to is a silent mistake.
   explains the sections and the ids. Each bank appears under its own name with
   a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is visible
   and actionable. An agent with no bank gets no prompt at all.
+- **What belongs here** (optional): a sentence you write in the bank's dialog,
+  shown to the agent wherever the bank is named — inside an injected section,
+  or beside a knowledge bank's name and count. It is the only thing that tells
+  an agent the difference between "household" and "work", so it is what makes
+  choosing a destination a decision instead of a guess. Capped at 200
+  characters by the form itself: the note is paid for on every prompt.
 - **Every bank is listed, empty ones as empty.** A bank the agent has never
   heard of is a bank it will never write to, so an empty bank is named and
   offered as somewhere to write rather than left out. The marking is per bank:
   a bank with content is never described as empty.
 - **Knowledge banks** are never injected. Each one is *named* in the prompt —
-  with its entry count and a pointer to `memory_search`, or as empty and
+  with its entry count, its description if it has one, or as empty and
   available to write to — because an agent that does not know a bank exists
-  will neither look in it nor store anything there.
+  will neither look in it nor store anything there. How to read them is stated
+  once below the list, not repeated on every line.
 
   Type is a view, not a rewrite. Changing it in the bank's dialog moves
   entries out of the prompt or into it; the entries, their ids, the cap, the

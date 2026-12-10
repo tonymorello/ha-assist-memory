@@ -35,6 +35,7 @@ from .const import (
     BANK_TYPE_KNOWLEDGE,
     BANK_TYPE_OPERATIONAL,
     CONF_BANK_TYPE,
+    CONF_DESCRIPTION,
     CONF_MAX_CHARS,
     CONF_MEMORIES,
     DEFAULT_BANK_TYPE,
@@ -69,6 +70,15 @@ def bank_type(subentry) -> str:
     """
     value = subentry.data.get(CONF_BANK_TYPE)
     return value if value in (BANK_TYPE_OPERATIONAL, BANK_TYPE_KNOWLEDGE) else DEFAULT_BANK_TYPE
+
+
+def bank_description(subentry) -> str:
+    """What the owner says belongs in this bank, or "".
+
+    Whitespace is flattened: this text is shown inline in a prompt, so a
+    multi-paragraph note typed into the dialog should not arrive as one.
+    """
+    return " ".join(str(subentry.data.get(CONF_DESCRIPTION) or "").split())
 
 
 def bank_max_chars(subentry) -> int:
@@ -343,6 +353,11 @@ class MemoryStore:
     def bank_type(self) -> str:
         """Operational or knowledge; see ``bank_type`` for what that means."""
         return bank_type(self._subentry)
+
+    @property
+    def description(self) -> str:
+        """What the owner says belongs here, or "" when they said nothing."""
+        return bank_description(self._subentry)
 
     def entries(self) -> list[dict]:
         """Copies of the memory list, so callers cannot mutate storage."""

@@ -189,6 +189,7 @@ class MemoryBankEntity(SensorEntity):
             "used_chars": used,
             "max_chars": cap,
             "bank_type": store.bank_type,
+            "description": store.description,
             "entries": len(entries),
             "content": content,
         }

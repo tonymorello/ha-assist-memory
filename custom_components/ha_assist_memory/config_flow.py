@@ -38,15 +38,25 @@ from .const import (
     CONF_AGENT_ENTITY_ID,
     CONF_BANK_TYPE,
     CONF_BOUND_ID,
+    CONF_DESCRIPTION,
     CONF_MAX_CHARS,
+    MAX_BANK_DESCRIPTION,
     DEFAULT_BANK_TYPE,
     DEFAULT_MAX_CHARS,
     DOMAIN,
     SUBENTRY_TYPE_BANK,
 )
-from .store import bank_max_chars, bank_type
+from .store import bank_description, bank_max_chars, bank_type
 
 _CAP_SCHEMA = vol.All(int, vol.Range(min=200, max=200000))
+
+# A bank's description is a routing hint paid for on every prompt, so it is
+# capped: the schema is the only place that limit lives, and Home Assistant
+# validates the form against it before the step handler runs. `str` rather than
+# cv.string because an omitted note arrives as the empty default.
+_DESCRIPTION_SCHEMA = vol.All(
+    str, str.strip, vol.Length(max=MAX_BANK_DESCRIPTION, msg="description_too_long")
+)
 
 # The labels are written out rather than translated because the choice is the
 # behaviour, not a value: a form that says "knowledge" without saying what it
@@ -64,6 +74,7 @@ _BANK_SCHEMA = vol.Schema(
             SelectSelectorConfig(options=_BANK_TYPE_CHOICES)
         ),
         vol.Required(CONF_MAX_CHARS, default=DEFAULT_MAX_CHARS): _CAP_SCHEMA,
+        vol.Optional(CONF_DESCRIPTION, default=""): _DESCRIPTION_SCHEMA,
     }
 )
 
@@ -146,6 +157,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 CONF_AGENT_ENTITY_ID: entity_id,
                 CONF_BANK_TYPE: user_input[CONF_BANK_TYPE],
                 CONF_MAX_CHARS: user_input[CONF_MAX_CHARS],
+                CONF_DESCRIPTION: user_input.get(CONF_DESCRIPTION, "").strip(),
             },
         )
 
@@ -164,6 +176,7 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                         "agent": subentry.data.get(CONF_AGENT_ENTITY_ID),
                         CONF_BANK_TYPE: bank_type(subentry),
                         CONF_MAX_CHARS: bank_max_chars(subentry),
+                        CONF_DESCRIPTION: bank_description(subentry),
                     },
                 ),
             )
@@ -191,5 +204,6 @@ class MemoryBankSubentryFlow(ConfigSubentryFlow):
                 CONF_AGENT_ENTITY_ID: entity_id,
                 CONF_BANK_TYPE: user_input[CONF_BANK_TYPE],
                 CONF_MAX_CHARS: user_input[CONF_MAX_CHARS],
+                CONF_DESCRIPTION: user_input.get(CONF_DESCRIPTION, "").strip(),
             },
         )

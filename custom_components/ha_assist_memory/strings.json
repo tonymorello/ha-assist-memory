@@ -21,133 +21,142 @@
       "step": {
         "user": {
           "title": "Add memory bank",
-          "description": "Name the bank, assign it to an assistant, choose what it is, and set how much it may hold. An operational bank is shown in the assistant's prompt on every turn; a knowledge bank is not shown, only named, and is read when the assistant searches it. The assignment survives renames of the agent, the bank, or the underlying integration. An assistant can hold more than one bank; each keeps its own size.",
+          "description": "Name the bank, assign it to an assistant, choose what it is, and set how much it may hold. An operational bank is shown in the assistant's prompt on every turn; a knowledge bank is not shown, only named, and is read when the assistant searches it. The assignment survives renames of the agent, the bank, or the underlying integration. An assistant can hold more than one bank; each keeps its own size. Optionally say what belongs in this bank: that note is shown to the assistant so it can choose where a fact goes.",
           "data": {
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant",
             "bank_type": "Bank type",
-            "max_chars": "Maximum characters"
+            "max_chars": "Maximum characters",
+            "description": "What belongs here"
+          },
+          "data_descriptions": {
+            "description": "Optional, and shown to the assistant wherever this bank is named: say what kind of fact belongs here, for example \u201cMemories related to how the household is run and its members\u201d. The assistant uses it to decide which bank a fact goes to."
           }
         },
         "reconfigure": {
           "title": "Edit memory bank",
-          "description": "Rename this bank, reassign it to a different assistant, change what it is, or change its size. Changing the type changes only whether the entries are shown in the prompt or found by search — the entries, their ids and their size stay as they are. Renaming changes only the label — and the name the assistant uses to write to this bank; the memory stays with the bank.",
+          "description": "Rename this bank, reassign it to a different assistant, change what it is, or change its size. Changing the type changes only whether the entries are shown in the prompt or found by search \u2014 the entries, their ids and their size stay as they are. Renaming changes only the label \u2014 and the name the assistant uses to write to this bank; the memory stays with the bank. The note about what belongs here is shown to the assistant wherever this bank is named; changing it changes only where the assistant chooses to write.",
           "data": {
             "bank_name": "Memory bank name",
             "agent": "Assigned assistant",
             "bank_type": "Bank type",
-            "max_chars": "Maximum characters"
+            "max_chars": "Maximum characters",
+            "description": "What belongs here"
+          },
+          "data_descriptions": {
+            "description": "Optional, and shown to the assistant wherever this bank is named: say what kind of fact belongs here, for example \u201cMemories related to how the household is run and its members\u201d. The assistant uses it to decide which bank a fact goes to."
           }
         }
       },
       "error": {
         "unknown_agent": "That assistant is not in the entity registry. Pick a configured conversation agent.",
-        "bank_name_taken": "Another memory bank already has that name. The assistant addresses banks by name, so each bank needs its own."
+        "bank_name_taken": "Another memory bank already has that name. The assistant addresses banks by name, so each bank needs its own.",
+        "description_too_long": "That description is too long. It is shown to the assistant wherever this bank is named, so it stays short: a sentence about what belongs here."
       }
     }
   },
   "services": {
-  "list": {
-    "name": "List memory entries",
-    "description": "Reports a memory bank's entries - their ids, text, and timestamps - and how much of the bank's character cap is in use. Read this before naming an id in edit or delete. It reads every type, so this is also how a knowledge bank is reviewed: its entries are never in a prompt.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank to read."
+    "list": {
+      "name": "List memory entries",
+      "description": "Reports a memory bank's entries - their ids, text, and timestamps - and how much of the bank's character cap is in use. Read this before naming an id in edit or delete. It reads every type, so this is also how a knowledge bank is reviewed: its entries are never in a prompt.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank to read."
+        }
       }
-    }
-  },
-  "search": {
-    "name": "Search memory",
-    "description": "Finds memory entries whose text contains the words of the query, best match first, and returns their ids so they can be edited or deleted. Words are matched case-insensitively; an entry matching more words ranks higher. Leave the bank empty to search every bank. Knowledge banks are never shown in a prompt, so this is how they are read - but search covers every type, because a bank's type decides what is injected, not what exists.",
-    "fields": {
-      "query": {
-        "name": "Words to search for",
-        "description": "One or more words. Fewer and plainer words find more."
-      },
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "Optional. Search only this bank; leave it empty to search all of them."
+    },
+    "search": {
+      "name": "Search memory",
+      "description": "Finds memory entries whose text contains the words of the query, best match first, and returns their ids so they can be edited or deleted. Words are matched case-insensitively; an entry matching more words ranks higher. Leave the bank empty to search every bank. Knowledge banks are never shown in a prompt, so this is how they are read - but search covers every type, because a bank's type decides what is injected, not what exists.",
+      "fields": {
+        "query": {
+          "name": "Words to search for",
+          "description": "One or more words. Fewer and plainer words find more."
+        },
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "Optional. Search only this bank; leave it empty to search all of them."
+        }
       }
-    }
-  },
-  "move": {
-    "name": "Move memory entry",
-    "description": "Moves one memory entry into another bank, keeping its id. This is how a fact is promoted or retired: moving an entry into an operational bank makes it part of every prompt, and moving it out of one leaves it searchable only. The destination's character cap applies - if it is full, shorten or remove what is there first.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank the entry is in now."
-      },
-      "memory_id": {
-        "name": "Memory entry",
-        "description": "The entry to move."
-      },
-      "target_memory_bank_id": {
-        "name": "Destination bank",
-        "description": "The bank to move the entry to. It can belong to a different assistant."
+    },
+    "move": {
+      "name": "Move memory entry",
+      "description": "Moves one memory entry into another bank, keeping its id. This is how a fact is promoted or retired: moving an entry into an operational bank makes it part of every prompt, and moving it out of one leaves it searchable only. The destination's character cap applies - if it is full, shorten or remove what is there first.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank the entry is in now."
+        },
+        "memory_id": {
+          "name": "Memory entry",
+          "description": "The entry to move."
+        },
+        "target_memory_bank_id": {
+          "name": "Destination bank",
+          "description": "The bank to move the entry to. It can belong to a different assistant."
+        }
       }
-    }
-  },
-  "add": {
-    "name": "Add memory entry",
-    "description": "Adds one durable fact to a memory bank and returns the id it was given - the same id the assistant cites. Write facts as short declarative statements, not instructions to the assistant. The bank's cap is enforced: an overflowing write fails and asks for consolidation instead of truncating.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank to write to."
-      },
-      "content": {
-        "name": "Fact",
-        "description": "One durable fact, as a short declarative statement."
+    },
+    "add": {
+      "name": "Add memory entry",
+      "description": "Adds one durable fact to a memory bank and returns the id it was given - the same id the assistant cites. Write facts as short declarative statements, not instructions to the assistant. The bank's cap is enforced: an overflowing write fails and asks for consolidation instead of truncating.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank to write to."
+        },
+        "content": {
+          "name": "Fact",
+          "description": "One durable fact, as a short declarative statement."
+        }
       }
-    }
-  },
-  "update": {
-    "name": "Edit memory entry",
-    "description": "Rewrites one memory entry, identified by the id reported by list or by the assistant's tools. Pass the complete new text of the entry, not a fragment; its id and creation date are kept.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank the entry belongs to."
-      },
-      "memory_id": {
-        "name": "Memory entry",
-        "description": "The entry to rewrite."
-      },
-      "text": {
-        "name": "New text",
-        "description": "The complete new text of the entry."
+    },
+    "update": {
+      "name": "Edit memory entry",
+      "description": "Rewrites one memory entry, identified by the id reported by list or by the assistant's tools. Pass the complete new text of the entry, not a fragment; its id and creation date are kept.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank the entry belongs to."
+        },
+        "memory_id": {
+          "name": "Memory entry",
+          "description": "The entry to rewrite."
+        },
+        "text": {
+          "name": "New text",
+          "description": "The complete new text of the entry."
+        }
       }
-    }
-  },
-  "remove": {
-    "name": "Delete memory entry",
-    "description": "Deletes one memory entry, identified by the id reported by list or by the assistant's tools, and reports what remains. Deleting a bank deletes all of its memory.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank the entry belongs to."
-      },
-      "memory_id": {
-        "name": "Memory entry",
-        "description": "The entry to delete."
+    },
+    "remove": {
+      "name": "Delete memory entry",
+      "description": "Deletes one memory entry, identified by the id reported by list or by the assistant's tools, and reports what remains. Deleting a bank deletes all of its memory.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank the entry belongs to."
+        },
+        "memory_id": {
+          "name": "Memory entry",
+          "description": "The entry to delete."
+        }
       }
-    }
-  },
-  "set": {
-    "name": "Set memory contents",
-    "description": "Replaces a memory bank's contents in one call. Each non-empty line becomes a memory entry with a new id, or separate entries with the section marker (\u00a7); empty lines and control characters are dropped. The bank's character cap is enforced. Use this for automations that rewrite a whole bank - add, update and remove cover single entries.",
-    "fields": {
-      "memory_bank_id": {
-        "name": "Memory bank",
-        "description": "The bank to replace."
-      },
-      "content": {
-        "name": "Contents",
-        "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (\u00a7)."
+    },
+    "set": {
+      "name": "Set memory contents",
+      "description": "Replaces a memory bank's contents in one call. Each non-empty line becomes a memory entry with a new id, or separate entries with the section marker (\u00a7); empty lines and control characters are dropped. The bank's character cap is enforced. Use this for automations that rewrite a whole bank - add, update and remove cover single entries.",
+      "fields": {
+        "memory_bank_id": {
+          "name": "Memory bank",
+          "description": "The bank to replace."
+        },
+        "content": {
+          "name": "Contents",
+          "description": "The complete new memory contents. Write one fact per line, or separate entries with the section marker (\u00a7)."
+        }
       }
     }
   }
-}
 }
