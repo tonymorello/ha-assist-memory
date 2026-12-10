@@ -1,194 +1,231 @@
-# ha-assist-memory
+# Assist Memory
 
-Per-agent long-term memory for Home Assistant assistants — modeled on the
-Hermes Agent memory system: a short list of facts, always injected into the
-system prompt, mutated through small tools, under a hard character cap.
+Long-term memory for Home Assistant conversation assistants, stored in Home
+Assistant's own configuration.
 
-No database, no embeddings. Memory that matters is small enough to carry at
-all times — that is an **operational** bank, injected on every turn. Memory
-worth having but not worth carrying is a **knowledge** bank: it stays out of
-the prompt and is found on demand by keyword matching, which is explainable
-("these entries contained these words") where an embedding score is not.
+Each assistant gets one or more **memory banks**. An **operational** bank is
+injected into that assistant's system prompt on every turn; a **knowledge** bank
+is never injected — the assistant only learns it exists and reads it on demand.
+The assistant can update its own memory through tools, and you can edit the same
+entries through services.
 
-## How it works
+There is no database, no embeddings service, and no separate file to back up.
+Memory is small by design: a hard character cap per bank is what forces curation,
+and keyword search is what makes a lookup explainable — *these entries contained
+these words* — where a similarity score is not.
 
-Add the integration **once**, then add **memory banks**: each bank is a
-subentry created with "Add memory bank" — a name, an assignment to a specific
-assistant, a type, its own character cap, and an optional note about what
-belongs in it. The integration registers a single API
-instance, **"Memory Management"** — the same shape ha-ai-memory used. At each
-turn the calling agent is matched to every bank assigned to it and served all
-of them in one prompt:
+**Requires Home Assistant 2026.12 or newer.**
 
-| Instance id | UI name | What it gives the agent |
+## What you get
+
+- Memory per assistant, kept in the bank itself — Home Assistant's config
+  storage is the record, so core backups cover it.
+- Injection on every turn, without anything special in the conversation
+  integration: the memory is served as an LLM API instance.
+- Two bank types: always-in-prompt, and searchable-on-demand.
+- Six tools for the assistant and seven services for you, addressing the same
+  entries by the same ids.
+- A usage sensor per bank, plus `state_changed` events you can automate on.
+- Hard caps that fail loudly instead of truncating, and ids that never get
+  reused.
+
+## Install
+
+Copy `custom_components/ha_assist_memory` into your Home Assistant config
+directory and restart. (Not in HACS yet.)
+
+## Set up
+
+1. **Settings → Devices & Services → Add Integration → Assist Memory.** One
+   entry is enough; it registers a single API instance called
+   **Memory Management**.
+2. **Add memory bank** (on the integration page). The dialog asks for:
+   - **Memory bank name** — the name the assistant uses to write to this bank.
+     Names must be unique.
+   - **Assigned assistant** — the conversation agent this bank belongs to.
+   - **Bank type** — *Operational — shown in every prompt*, or *Knowledge —
+     searched on demand*.
+   - **Maximum characters** — default 5000, allowed 200–200000.
+   - **What belongs here** — optional one-line note, up to 200 characters. The
+     assistant is shown this note wherever the bank is named, and it is what
+     lets the assistant decide which bank a fact belongs in. A name like
+     "Household" alone is a guess; a note is a decision.
+3. **In that assistant's own settings**, where it chooses its language model,
+   select **Memory Management**. That enables both the injection and the tools;
+   leave it unselected and the agent is exactly as it was. Where that field
+   lives depends on the provider integration that created the assistant — only
+   providers that support API instances offer it.
+4. Say something durable to the assistant. It can store it; you can read it with
+   the `list` service or on the bank's sensor entity.
+
+An assistant can hold several banks — a personal one and a shared household one,
+say. They are merged into one prompt as separate sections; each keeps its own
+type, size, and description. Assignments are stored by the agent's immutable
+registry id, so renaming the agent, the bank, or moving the agent to a different
+conversation integration does not break the link.
+
+## What the assistant sees
+
+This is the prompt a two-bank assistant receives (an operational bank with two
+entries, a knowledge bank with two):
+
+```text
+# Long-term memory
+
+Your memory banks are listed below. Facts already stored are shown for the banks
+that hold them; treat them as known context, valid unless corrected or removed
+with the memory tools. Keep memory to short declarative facts worth remembering
+across conversations — not moods, not one-off details. Each entry is addressed by
+the id in brackets, used with memory_update and memory_remove; memory_add names
+the bank to write to, and memory_move relocates an entry between banks. Write a
+fact where it belongs: a bank's description says what belongs in it, and a bank
+marked empty is yours to fill — not the nearest bank that happens to have room.
+
+## Bank: Notebook
+What belongs here: Tony's own preferences and how to work with him
+- [akb46g] Tony prefers short answers over explanations.
+- [qk2m6h] Il dubbio sceglie sempre per il no.
+[Usage: 81/5000 characters]
+
+## Knowledge banks (not shown)
+- "Household" (2 entries) — How the household is run and its members
+These hold facts worth having but not carrying in every turn. Read one bank in
+full with memory_list(bank="<name>"), or find specific facts with
+memory_search(query). The ids either returns address entries exactly as the ones
+above do.
+```
+
+Notes on that text:
+
+- Only operational content is injected. Knowledge entries are never in the prompt;
+  their names, counts, and descriptions are.
+- Every bank is listed, including an empty one — an assistant that has never
+  heard of a bank will never write to it.
+- Usage is shown per bank so a crowded memory is visible and actionable.
+- An assistant with no bank gets an empty prompt and no memory at all.
+
+## The assistant's tools
+
+| Tool | Arguments | Does |
 | --- | --- | --- |
-| `memory` | **Memory Management** | Injects the agent's own memory into its system prompt AND exposes the write tools. |
+| `memory_add` | `content`, `bank` | Appends a fact to a named bank. |
+| `memory_update` | `entry_id`, `text` | Rewrites one entry by its id. |
+| `memory_remove` | `entry_id` | Deletes one entry by its id. |
+| `memory_search` | `query`, optional `bank` | Keyword search; returns matching entries with their ids and banks. |
+| `memory_list` | optional `bank` | Every entry of one bank, or of all of them. |
+| `memory_move` | `entry_id`, `bank` | Moves an entry to another bank, keeping its id. |
 
-Home Assistant core appends an API instance's `api_prompt` to the system
-prompt of any conversation agent that selects it — so injection happens on
-**every turn**, without the conversation integration doing anything special.
+- Tools take the bank **name** — the only bank identifier the assistant ever
+  sees. Wrong name gets an answer listing the banks it does have.
+- Naming the destination is required for `memory_add`; guessing which subject a
+  fact belongs to is a silent mistake.
+- `memory_move` is how a fact is promoted or retired: moving it into an
+  operational bank puts it in every prompt, moving it out leaves it searchable.
+  The id travels, because a conversation may already cite it.
+- Search matches any query word (case-insensitive, words shorter than two
+  characters dropped), ranks by how many words an entry contains, caps results at
+  five, and keeps ties in storage order — the same query gives the same answer.
 
-Selection happens **in each conversation agent's own settings**, and it is
-all-or-nothing: selecting **Memory Management** gives the agent its memory
-(prompt + tools); not selecting it leaves the agent exactly as it was.
+## Your services
 
-Bank assignment stores the agent's **immutable entity-registry id**, so
-renaming the agent, renaming the bank, or moving the agent to a different
-conversation integration never breaks the link. **Deleting a bank deletes
-its memory** — the content lives in the bank itself and goes with it
-(nightly backups are the recovery path). Agents with the API selected but
-no bank get tools that explain how to add one; providers that don't pass an
-entity identity get no memory.
+The services mirror the tools, so you and the assistant address the same entries
+the same way. Services name banks by **subentry id** (`memory_bank_id`), because
+those come from automations and the Actions dialog.
 
-One agent may hold several banks — a personal one and a shared one, say. They
-are merged into a single prompt as labelled sections rather than one shadowing
-the other, and `memory_add` requires the destination by name, because guessing
-which subject a fact belongs to is a silent mistake.
+| Service | Fields | Returns |
+| --- | --- | --- |
+| `list` | `memory_bank_id` | `entry_count`, `used_chars`, `max_chars`, and every entry with its id, text, and timestamps. |
+| `search` | `query`, optional `memory_bank_id` | `match_count` and the matching entries. |
+| `add` | `memory_bank_id`, `content` | The new entry and its id, plus the bank's usage. |
+| `update` | `memory_bank_id`, `memory_id`, `text` | The edited entry and the bank's usage. |
+| `remove` | `memory_bank_id`, `memory_id` | The removed id and what remains: entry count and usage. |
+| `set` | `memory_bank_id`, `content` | Replaces a whole bank in one call. |
+| `move` | `memory_bank_id`, `memory_id`, `target_memory_bank_id` | The moved entry, the two banks, and the destination's usage. |
 
-- **Storage**: memories are a list of objects on the bank subentry —
-  `{"id": "7f3k9q", "text": …, "created": …, "updated": …}`. HA's own config
-  storage is the record, included in core backups; no separate files.
-  Mutations are serialized with a lock and validated before the subentry is
-  updated. Ids are short random tokens, unique across the whole entry: no
-  counter to keep in sync, and an id that is gone stays gone, so an old
-  reference in a conversation can never silently point at a different fact.
-- **Cap**: hard character limit **per bank** (default 5000, set when the bank
-  is created and editable in its own dialog). Checked on the final state of
-  every write — an overflowing write fails and tells the agent to consolidate
-  in one operation. Nothing is ever silently truncated. The cap budgets the
-  memory text itself, not the `- [id]` markup we render around it.
-- **Injection** (operational banks only): the prompt opens with a header that
-  explains the sections and the ids. Each bank appears under its own name with
-  a usage line (`[Usage: 1240/5000 characters]`) so a crowded memory is visible
-  and actionable. An agent with no bank gets no prompt at all.
-- **What belongs here** (optional): a sentence you write in the bank's dialog,
-  shown to the agent wherever the bank is named — inside an injected section,
-  or beside a knowledge bank's name and count. It is the only thing that tells
-  an agent the difference between "household" and "work", so it is what makes
-  choosing a destination a decision instead of a guess. Capped at 200
-  characters — the dialog refuses a longer note rather than clipping it, because
-  the note is paid for on every prompt.
-- **Every bank is listed, empty ones as empty.** A bank the agent has never
-  heard of is a bank it will never write to, so an empty bank is named and
-  offered as somewhere to write rather than left out. The marking is per bank:
-  a bank with content is never described as empty.
-- **Knowledge banks** are never injected. Each one is *named* in the prompt —
-  with its entry count, its description if it has one, or as empty and
-  available to write to — because an agent that does not know a bank exists
-  will neither look in it nor store anything there. How to read them is stated
-  once below the list, not repeated on every line.
+The Actions dialog renders these as form fields — a bank dropdown, a fact picker,
+a multiline text box — because Home Assistant builds that form from the service
+*description*, not from the schema that validates the call. Field widgets are
+declared in `services.yaml`, and the live dropdown options are injected at setup
+with `async_set_service_schema`. Options are rebuilt whenever banks or entries
+change, including entries the assistant writes, so the human surface never falls
+behind the memory. `memory_id` also accepts a typed id, so output from `list` is
+usable directly. Write services report their result when you ask for one
+(`response_variable` in an automation); `list` always answers.
 
-  Type is a view, not a rewrite. Changing it in the bank's dialog moves
-  entries out of the prompt or into it; the entries, their ids, the cap, the
-  tools and the services behave identically either way — including search,
-  which reads every bank whatever its type.
-- **Tools** (available whenever memory is selected):
-  - `memory_add(content, bank)` — append a durable fact to a named bank.
-  - `memory_update(entry_id, text)` — rewrite one entry by its id.
-  - `memory_remove(entry_id)` — delete one entry by its id.
-  - `memory_search(query, bank?)` — keyword search, returning matching entries
-    with their ids and the bank each came from.
-  - `memory_list(bank?)` — every entry of one bank, or of all of them. This is
-    how a knowledge bank is reviewed rather than sampled, which is what makes
-    consolidating or moving things out possible at all.
-  - `memory_move(entry_id, bank)` — relocate an entry into another bank,
-    keeping its id. Moving a fact into an operational bank promotes it into
-    every prompt; moving it out leaves it searchable. Promotion is a move, not
-    a setting, so nobody has to open a dialog to change what an agent carries.
-  Entries are addressed by id, not by matching their text, so an edit can't
-  quietly hit the wrong fact. The writes report current usage after each
-  mutation.
+`set` is for automations that rewrite a whole bank. One fact per line is enough;
+the section marker `§` works too. Empty lines and control characters are dropped,
+and `set` is destructive — your backups are the recovery surface. (There is no
+`clear` service: deleting a bank deletes its memory.)
 
-  Matching is deliberately simple and deterministic: the query is split into
-  words (case-insensitive, shorter than two characters dropped), an entry
-  matches if it contains any of them, and it ranks by how many it contains.
-  Ties keep storage order, so the same query gives the same answer. Results
-  are capped at a few entries — a search that returns the whole bank is the
-  injection that was just turned off.
+## Watching a bank
 
-## Setup
+Each bank has its own device and sensor entity. The state is the percentage of
+its character cap in use; attributes carry `used_chars`, `max_chars`,
+`bank_type`, `description`, `entries` (a count), and the rendered `content`. Entities
+refresh on every write and disappear with the bank. Ordinary `state_changed`
+events fire, so an automation can react to a memory edit — or to a bank that is
+approaching its cap.
 
-1. Install (copy `custom_components/ha_assist_memory` into your Home
-   Assistant config directory), restart. Home Assistant 2026.12 or newer:
-   agent identity comes from `llm_context.agent_id`, and banks are config
-   subentries.
-2. Add the **Assist Memory** integration — one entry.
-3. Click **Add memory bank**: name it, pick the assistant it belongs to,
-   choose its type (operational is the default), and set its character cap.
-4. In that assistant's configuration, select **Memory Management** in the
-   **LLM APIs** field to enable its memory. Leave it unselected to keep the
-   agent memoryless.
-5. The agent now begins every turn knowing what you put in its bank, and
-   can update it when it learns something durable.
+## Rules that hold
 
-## Observability
+- **Nothing is silently truncated.** The cap is checked on the final state of
+  every write. A write that would overflow fails and asks for consolidation in
+  one operation instead of dropping text. The cap budgets the memory text, not
+  the markup around it.
+- **Ids are random six-character tokens and never reused.** The alphabet leaves
+  out look-alike characters (no `0`, `O`, `1`, `l`, `i`), because a person may
+  have to type one. There is no counter to keep in sync, and an id that is gone
+  stays gone, so an old reference in a conversation cannot quietly point at a
+  different fact.
+- **Entries are addressed by id, not by matching their text**, so an edit cannot
+  hit the wrong fact. Services check the bank *and* the id together: naming the
+  wrong bank says so, and lists what that bank does hold.
+- **Type changes what is injected, nothing else.** Entries, ids, caps, tools, and
+  services behave identically either way — including search, which reads every
+  bank whatever its type.
+- **Writes are serialized and validated before the config is updated.** Moving
+  between banks writes the destination first, so a full destination fails with
+  the source intact.
+- **Bank content lives in the bank**, so deleting the bank deletes its memory.
+  Nightly Home Assistant backups are the recovery path.
 
-- **Bank entities**: every memory bank gets its own device and sensor entity
-  at creation, grouped under the bank in the UI. The state is the percentage
-  of that bank's character cap in use; `used_chars`, `max_chars`, `bank_type`,
-  `entries`, and the rendered `content` ride as attributes. Entities refresh on every
-  mutation and disappear with the bank. State changes fire ordinary
-  `state_changed` events, so automations can react to memory edits.
-- **Editing**: the bank's settings dialog (gear → Edit) changes the bank — its
-  name, its assigned assistant, its type, its cap — and not its contents. Contents are
-  edited through the services below or the agent's tools; bank names must be
-  unique within the integration because they are the argument `memory_add` takes.
-- **Services** mirror the agent's tools, so a person and an assistant address
-  the same entries the same way:
-  - `list(memory_bank_id)` — the bank's entries with their ids, text and
-    timestamps, plus `entry_count` and `used_chars`/`max_chars`. The two
-    numbers are counted and named separately: an entry count sitting beside a
-    character cap reads, to a model, like a character count. This is how you
-    read an id.
-  - `search(query, memory_bank_id?)` — the same keyword search the agent has,
-    across every bank or one named bank, returning ids and their banks.
-  - `move(memory_bank_id, memory_id, target_memory_bank_id)` — relocate an
-    entry between banks, keeping its id. The destination can belong to a
-    different assistant: promoting a personal fact into a shared bank is a
-    person's call, not the agent's. The destination's cap applies, and a
-    destination that cannot hold the fact fails with the source untouched.
-  - `add(memory_bank_id, content)` — append one fact, returning the id it was
-    given: the same id the assistant cites.
-  - `update(memory_bank_id, memory_id, text)` — rewrite one entry; its id and
-    creation date are kept.
-  - `remove(memory_bank_id, memory_id)` — delete one entry, reporting what
-    remains.
-  - `set(memory_bank_id, content)` — replace a whole bank in one call, for
-    automations. Human input is normalized: one fact per line (no need to type
-    the `§` marker), or use `§` explicitly; empty lines and control characters
-    are dropped. `set` is destructive — core backups are the recovery surface.
-  Every service names its bank, and a write to a single entry names that entry
-  by id; the pair is checked, so naming the wrong bank says so — and lists
-  what that bank actually holds — instead of editing a fact somewhere else.
-  The Actions dialog renders these as form fields — a bank dropdown, a fact
-  picker, a multiline text box — because Home Assistant builds that form from
-  the service *description*, not from the schema that validates the call: field
-  widgets are declared in `services.yaml`, and the live dropdown options are
-  injected at registration with `async_set_service_schema`. Declaring selectors
-  only in the Python schema leaves the dialog with a raw YAML box. The options
-  come from the same builders the schema uses, so a picker and its validation
-  cannot disagree; the dropdowns are rebuilt whenever banks or entries change,
-  including entries the agent writes, so the human surface never falls behind
-  the memory. `memory_id` also accepts a typed id, so output from `list` is
-  usable directly. `list` always answers; the write services report their result
-  when the caller asks for a response (`response_variable` in an automation),
-  which is how a script captures the id a new entry got. The same atomic write
-  and cap apply as to the agent's tools: an overflowing write fails with the
-  consolidation message instead of truncating. (No `clear` service: deleting a
-  bank deletes its memory.)
+## Writing good memories
 
-## Notes
+Store short declarative facts — `The user prefers short answers` — not
+instructions to the assistant. `Always answer briefly` reads as a standing directive in every
+future turn. Facts worth keeping across conversations belong here; moods and
+one-off details do not. The cap is the point: when a bank fills, something has to
+be merged or dropped before anything new goes in.
 
-- Write facts as short declarative statements ("User prefers concise
-  answers"), not instructions to the assistant. Imperative phrasing reads as
-  a standing directive in future turns.
-- The cap is the feature: it forces curation. When a bank fills, the
-  agent must merge or drop entries to add anything new.
-- A `USERS.md` counterpart (who the user is, separate from operational
-  notes) may come later; several banks on one agent already provides the
-  separation, and an entry-level dialog would only duplicate what each bank
-  already owns.
+## Troubleshooting
+
+- **The assistant says it has no memory.** It needs two things: a bank assigned
+  to it, and **Memory Management** selected in *its own* LLM API settings.
+- **The assistant writes to the wrong bank.** Add a "What belongs here" note to
+  each bank; that note is the only thing distinguishing them.
+- **A write failed with "Memory is full".** Consolidate in one call: shorten or
+  remove entries and include the new content together.
+- **The Actions dialog shows a raw YAML box** instead of form fields. Home
+  Assistant builds that form from `services.yaml`; an incomplete copy of the
+  component directory is the usual cause.
+- **An agent served by a provider that does not pass an agent identity** gets no
+  memory: banks are matched to the assistant, not to the provider.
+
+## Development
+
+`DESIGN.md` records why the system is shaped this way — the alternatives that
+were rejected and the invariants that must hold. Tests run against the same
+Home Assistant version the integration requires:
+
+```bash
+uv venv .venv && uv pip install homeassistant==2026.12.1 pytest pytest-asyncio
+.venv/bin/python -m pytest -q
+```
+
+`tests/test_readme.py` reads this file as data and checks it against the code:
+every tool argument, service field, sensor attribute, dialog label, limit, and
+the example prompt. Documentation that drifts from the integration fails CI.
 
 ## License
 
-MIT
+MIT.
