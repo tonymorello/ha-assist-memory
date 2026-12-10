@@ -26,6 +26,7 @@ id; ``set`` replaces a whole bank in one call.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 import voluptuous as vol
@@ -42,9 +43,12 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    Selector,
     TextSelector,
     TextSelectorConfig,
 )
+from homeassistant.helpers.service import async_set_service_schema
+from homeassistant.util.yaml.loader import load_yaml_dict
 
 from .const import (
     CONF_BANK_ID,
@@ -322,6 +326,52 @@ def service_signature(entry: ConfigEntry) -> tuple:
     )
 
 
+_services_doc: dict[str, dict] | None = None
+
+
+def services_doc() -> dict[str, dict]:
+    """The shipped services.yaml — names, descriptions and static field widgets.
+
+    Read once and kept: it is the single place those words live, and the
+    service description below needs them to render a form.
+    """
+    global _services_doc
+    if _services_doc is None:
+        _services_doc = load_yaml_dict(str(Path(__file__).parent / "services.yaml"))
+    return _services_doc
+
+
+def _selector_payload(selector: Selector) -> dict:
+    """A selector as the service description carries it: ``{type: config}``."""
+    return {selector.selector_type: dict(selector.config)}
+
+
+def service_description(name: str, entry: ConfigEntry) -> dict:
+    """Field metadata for one service, with this entry's live dropdown options.
+
+    Home Assistant builds the Actions form from the service description, not
+    from the schema that validates the call — so declaring selectors only in
+    the Python schema leaves the UI with a raw YAML box. The options come from
+    the same builders the schema uses, which is what keeps a dropdown and its
+    validation from disagreeing.
+    """
+    doc = services_doc().get(name) or {}
+    fields = {
+        field: dict(metadata) for field, metadata in (doc.get("fields") or {}).items()
+    }
+    if CONF_BANK_ID in fields:
+        fields[CONF_BANK_ID]["selector"] = _selector_payload(_bank_selector(entry))
+    if CONF_ENTRY_ID in fields:
+        fields[CONF_ENTRY_ID]["selector"] = _selector_payload(_entry_selector(entry))
+    return {
+        "name": doc.get("name", ""),
+        "description": doc.get("description", ""),
+        "fields": fields,
+    }
+
+
+# Service name -> (schema builder, response support). Handlers are named
+# ``handle_<service>`` on the manager, so the table stays a one-liner each.
 def register_services(
     hass: HomeAssistant, entry: ConfigEntry, manager: MemoryManager
 ) -> None:
@@ -332,47 +382,66 @@ def register_services(
     """
     bank = _bank_selector(entry)
     memory = _entry_selector(entry)
+    text = _text_selector()
 
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_LIST,
-        manager.handle_list,
-        vol.Schema({vol.Required(CONF_BANK_ID): bank}),
-        supports_response=SupportsResponse.ONLY,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_ADD,
-        manager.handle_add,
-        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): _text_selector()}),
-        supports_response=SupportsResponse.OPTIONAL,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_UPDATE,
-        manager.handle_update,
-        vol.Schema(
-            {
-                vol.Required(CONF_BANK_ID): bank,
-                vol.Required(CONF_ENTRY_ID): memory,
-                vol.Required(CONF_TEXT): _text_selector(),
-            }
+    registrations = (
+        (
+            SERVICE_LIST,
+            vol.Schema({vol.Required(CONF_BANK_ID): bank}),
+            SupportsResponse.ONLY,
         ),
-        supports_response=SupportsResponse.OPTIONAL,
+        (
+            SERVICE_ADD,
+            vol.Schema(
+                {vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): text}
+            ),
+            SupportsResponse.OPTIONAL,
+        ),
+        (
+            SERVICE_UPDATE,
+            vol.Schema(
+                {
+                    vol.Required(CONF_BANK_ID): bank,
+                    vol.Required(CONF_ENTRY_ID): memory,
+                    vol.Required(CONF_TEXT): text,
+                }
+            ),
+            SupportsResponse.OPTIONAL,
+        ),
+        (
+            SERVICE_REMOVE,
+            vol.Schema(
+                {vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_ENTRY_ID): memory}
+            ),
+            SupportsResponse.OPTIONAL,
+        ),
+        (
+            SERVICE_SET,
+            vol.Schema(
+                {vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): text}
+            ),
+            SupportsResponse.NONE,
+        ),
     )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_REMOVE,
-        manager.handle_remove,
-        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_ENTRY_ID): memory}),
-        supports_response=SupportsResponse.OPTIONAL,
-    )
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_SET,
-        manager.handle_set,
-        vol.Schema({vol.Required(CONF_BANK_ID): bank, vol.Required(CONF_CONTENT): _text_selector()}),
-    )
+
+    for name, schema, response in registrations:
+        if response is SupportsResponse.NONE:
+            hass.services.async_register(
+                DOMAIN, name, getattr(manager, f"handle_{name}"), schema
+            )
+        else:
+            hass.services.async_register(
+                DOMAIN,
+                name,
+                getattr(manager, f"handle_{name}"),
+                schema,
+                supports_response=response,
+            )
+        # The description is what the UI renders, so it carries the live
+        # options too — and core adds the response flag from the registry.
+        async_set_service_schema(
+            hass, DOMAIN, name, service_description(name, entry)
+        )
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

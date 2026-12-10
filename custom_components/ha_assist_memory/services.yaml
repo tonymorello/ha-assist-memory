@@ -1,3 +1,8 @@
+# Field widgets are declared here because Home Assistant builds the Actions
+# form from this file, not from the validating schema. The two id dropdowns are
+# deliberately not listed: their options exist only at runtime, so
+# register_services() injects them (see __init__.py).
+
 list:
   name: List memory entries
   description: >-
@@ -9,6 +14,7 @@ list:
       name: Memory bank
       description: >-
         The bank to read.
+      required: true
 
 add:
   name: Add memory entry
@@ -23,10 +29,15 @@ add:
       name: Memory bank
       description: >-
         The bank to write to.
+      required: true
     content:
       name: Fact
       description: >-
         One durable fact, as a short declarative statement.
+      required: true
+      selector:
+        text:
+          multiline: true
 
 update:
   name: Edit memory entry
@@ -39,14 +50,20 @@ update:
       name: Memory bank
       description: >-
         The bank the entry belongs to.
+      required: true
     memory_id:
       name: Memory entry
       description: >-
         The entry to rewrite.
+      required: true
     text:
       name: New text
       description: >-
         The complete new text of the entry.
+      required: true
+      selector:
+        text:
+          multiline: true
 
 remove:
   name: Delete memory entry
@@ -59,10 +76,12 @@ remove:
       name: Memory bank
       description: >-
         The bank the entry belongs to.
+      required: true
     memory_id:
       name: Memory entry
       description: >-
         The entry to delete.
+      required: true
 
 set:
   name: Set memory contents
@@ -77,8 +96,13 @@ set:
       name: Memory bank
       description: >-
         The bank to replace.
+      required: true
     content:
       name: Contents
       description: >-
         The complete new memory contents. Write one fact per line, or
         separate entries with the section marker (§).
+      required: true
+      selector:
+        text:
+          multiline: true

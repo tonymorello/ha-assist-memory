@@ -109,13 +109,20 @@ which subject a fact belongs to is a silent mistake.
   Every service names its bank, and a write to a single entry names that entry
   by id; the pair is checked, so naming the wrong bank says so — and lists
   what that bank actually holds — instead of editing a fact somewhere else.
-  The bank and entry dropdowns are rebuilt whenever either changes, including
-  entries the agent writes, so the human surface never falls behind the memory;
-  `memory_id` also accepts a typed id, so output from `list` is usable
-  directly. `list` always answers; the write services report their result when
-  the caller asks for a response (`response_variable` in an automation), which
-  is how a script captures the id a new entry got. The same atomic write and
-  cap apply as to the agent's tools: an overflowing write fails with the
+  The Actions dialog renders these as form fields — a bank dropdown, a fact
+  picker, a multiline text box — because Home Assistant builds that form from
+  the service *description*, not from the schema that validates the call: field
+  widgets are declared in `services.yaml`, and the live dropdown options are
+  injected at registration with `async_set_service_schema`. Declaring selectors
+  only in the Python schema leaves the dialog with a raw YAML box. The options
+  come from the same builders the schema uses, so a picker and its validation
+  cannot disagree; the dropdowns are rebuilt whenever banks or entries change,
+  including entries the agent writes, so the human surface never falls behind
+  the memory. `memory_id` also accepts a typed id, so output from `list` is
+  usable directly. `list` always answers; the write services report their result
+  when the caller asks for a response (`response_variable` in an automation),
+  which is how a script captures the id a new entry got. The same atomic write
+  and cap apply as to the agent's tools: an overflowing write fails with the
   consolidation message instead of truncating. (No `clear` service: deleting a
   bank deletes its memory.)
 

@@ -17,8 +17,11 @@ from ha_assist_memory import (
     register_services,
     service_signature,
 )
+from homeassistant.helpers.service import SERVICE_DESCRIPTION_CACHE
+
 from ha_assist_memory.const import (
     CONF_BANK_ID,
+    DOMAIN,
     CONF_CONTENT,
  CONF_ENTRY_ID,
     CONF_MAX_CHARS,
@@ -254,12 +257,25 @@ class Recorder:
     def async_register(self, domain, service, handler, schema=None, **kwargs):
         self.registered[service] = (handler, schema, kwargs)
 
+    def supports_response(self, domain, service):
+        from homeassistant.core import SupportsResponse
+
+        return self.registered[service][2].get(
+            "supports_response", SupportsResponse.NONE
+        )
+
 
 @pytest.fixture
 def services_hass(hass_stub):
-    """A fake hass that records what register_services installs."""
+    """A fake hass that records what register_services installs, including the
+    service descriptions the Actions form is built from."""
     hass_stub.services = Recorder()
+    hass_stub.data = {}
     return hass_stub
+
+
+def description(services_hass, name):
+    return services_hass.data[SERVICE_DESCRIPTION_CACHE][(DOMAIN, name)]
 
 
 def test_all_memory_services_are_registered_with_live_dropdowns(services_hass, entry, manager):
@@ -295,6 +311,82 @@ def test_service_schemas_name_the_bank_and_the_entry(services_hass, entry, manag
         (SERVICE_SET, {CONF_BANK_ID, CONF_CONTENT}),
     ):
         assert {str(key) for key in schemas[name].schema} == expected
+
+
+async def test_the_actions_form_is_fields_not_yaml(services_hass, entry, manager):
+    """The UI builds its form from the service description, so every field of
+    every service has to arrive with a widget — otherwise the dialog falls back
+    to a raw YAML box."""
+    import asyncio
+
+    await manager.store_for_bank("b1").async_add("Bins go out Wednesday")
+    register_services(services_hass, entry, manager)
+
+    for name in (SERVICE_LIST, SERVICE_ADD, SERVICE_UPDATE, SERVICE_REMOVE, SERVICE_SET):
+        desc = description(services_hass, name)
+        assert desc["name"] and desc["description"]
+        for field, metadata in desc["fields"].items():
+            assert metadata["name"], f"{name}.{field} has no label"
+            assert metadata["description"], f"{name}.{field} has no description"
+            assert metadata["required"] is True, f"{name}.{field} is not marked required"
+            assert "selector" in metadata, f"{name}.{field} has no widget"
+
+
+async def test_the_fields_offered_match_the_schema_behind_them(services_hass, entry, manager):
+    register_services(services_hass, entry, manager)
+    schemas = {
+        name: schema
+        for name, (_h, schema, _k) in services_hass.services.registered.items()
+    }
+    for name, schema in schemas.items():
+        required = {str(key) for key in schema.schema}
+        assert set(description(services_hass, name)["fields"]) == required
+
+
+async def test_the_dropdowns_offered_to_the_ui_are_the_live_ones(services_hass, entry, manager):
+    await manager.store_for_bank("b1").async_add("Bins go out Wednesday")
+    memory_id = entry.subentries["b1"].data[CONF_MEMORIES][0]["id"]
+
+    register_services(services_hass, entry, manager)
+
+    bank_field = description(services_hass, SERVICE_REMOVE)["fields"][CONF_BANK_ID]
+    assert list(bank_field["selector"]) == ["select"]
+    assert bank_field["selector"]["select"]["options"] == [
+        {"value": "b1", "label": "janet"},
+        {"value": "b2", "label": "household"},
+    ]
+
+    entry_field = description(services_hass, SERVICE_REMOVE)["fields"][CONF_ENTRY_ID]
+    assert entry_field["selector"]["select"]["options"] == [
+        {"value": memory_id, "label": "janet: Bins go out Wednesday"}
+    ]
+    assert entry_field["selector"]["select"]["custom_value"] is True
+
+    # A write then a re-registration: the form is rebuilt, not left behind.
+    await manager.store_for_bank("b2").async_add("Garage door code is 4 8 2 1")
+    register_services(services_hass, entry, manager)
+    rebuilt = description(services_hass, SERVICE_UPDATE)["fields"][CONF_ENTRY_ID]
+    assert [o["value"] for o in rebuilt["selector"]["select"]["options"]] == [
+        memory_id,
+        entry.subentries["b2"].data[CONF_MEMORIES][0]["id"],
+    ]
+
+
+async def test_the_text_fields_are_multiline(services_hass, entry, manager):
+    register_services(services_hass, entry, manager)
+    for name, field in ((SERVICE_ADD, CONF_CONTENT), (SERVICE_UPDATE, CONF_TEXT), (SERVICE_SET, CONF_CONTENT)):
+        metadata = description(services_hass, name)["fields"][field]
+        assert list(metadata["selector"]) == ["text"]
+        assert metadata["selector"]["text"]["multiline"] is True
+
+
+async def test_the_response_flag_reaches_the_ui(services_hass, entry, manager):
+    register_services(services_hass, entry, manager)
+    # list always answers; the writes answer only when asked.
+    assert description(services_hass, SERVICE_LIST)["response"] == {"optional": False}
+    for name in (SERVICE_ADD, SERVICE_UPDATE, SERVICE_REMOVE):
+        assert description(services_hass, name)["response"] == {"optional": True}
+    assert "response" not in description(services_hass, SERVICE_SET)
 
 
 def test_the_id_dropdown_is_live_but_accepts_a_typed_id(services_hass, entry, manager):
