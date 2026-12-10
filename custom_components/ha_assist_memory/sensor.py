@@ -1,9 +1,10 @@
-"""Diagnostic sensors: per-scope memory usage.
+"""Memory bank entities: one entity per bank.
 
-One sensor per memory scope (agent). State is the percentage of the
-character cap in use; attributes carry the exact numbers and the file path.
-Sensors appear automatically when a scope gets its first write, and refresh
-immediately on every mutation.
+A bank subentry creates its entity immediately (no first write required).
+State is the percentage of the character cap in use; attributes carry the
+exact numbers and the full content. The device carries the bank title, so
+renaming a bank renames the device while the entity id stays stable. The
+``clear``/``set`` services target these entities.
 """
 
 from __future__ import annotations
@@ -18,9 +19,11 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    CONF_STORAGE_KEY,
     DOMAIN,
     EVENT_MEMORY_UPDATED,
     MEMORY_FILENAME,
+    SUBENTRY_TYPE_BANK,
 )
 
 
@@ -31,124 +34,156 @@ def _read_sync(path: Path) -> str:
         return ""
 
 
+def bank_subentries(entry: ConfigEntry) -> dict:
+    return {
+        subentry_id: subentry
+        for subentry_id, subentry in entry.subentries.items()
+        if subentry.subentry_type == SUBENTRY_TYPE_BANK
+    }
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Create sensors for existing scopes; new scopes appear on first write."""
+    """Create one entity per memory bank; keep them in sync with subentries."""
     manager = hass.data[DOMAIN][entry.entry_id]
-    base = manager.base_dir
+    entities: dict[str, MemoryBankEntity] = {}
 
-    entities: dict[str, MemoryScopeSensor] = {}
+    # Drop stale entities/devices from the earlier folder-keyed design.
+    cleanup_legacy(hass, entry)
 
-    def existing_scopes() -> set[str]:
-        if not base.exists():
-            return set()
-        return {
-            candidate.name
-            for candidate in base.iterdir()
-            if candidate.is_dir() and (candidate / MEMORY_FILENAME).exists()
-        }
-
-    scopes = existing_scopes()
-
-    # Sensors mirror scope directories exactly: drop entities (and their
-    # service devices) left behind by renamed or removed scopes.
-    ent_reg = er.async_get(hass)
-    for ent in list(ent_reg.entities.values()):
-        if ent.config_entry_id != entry.entry_id or ent.platform != DOMAIN:
-            continue
-        if not ent.unique_id or not ent.unique_id.startswith(
-            f"{entry.entry_id}-"
-        ):
-            continue
-        scope = ent.unique_id[len(entry.entry_id) + 1 :]
-        if scope not in scopes:
-            device_id = ent.device_id
-            ent_reg.async_remove(ent.entity_id)
-            if device_id:
-                dev_reg = dr.async_get(hass)
-                device = dev_reg.async_get(device_id)
-                if device and not any(
-                    e.device_id == device_id for e in ent_reg.entities.values()
-                ):
-                    dev_reg.async_remove_device(device_id)
-
-    def add_scope(scope: str) -> None:
-        if scope in entities:
+    def add_bank(subentry_id: str, title: str, scope: str) -> None:
+        if subentry_id in entities:
             return
-        sensor = MemoryScopeSensor(hass, manager, entry.entry_id, scope)
-        entities[scope] = sensor
-        async_add_entities([sensor])
+        entity = MemoryBankEntity(
+            hass, manager, entry.entry_id, subentry_id, title, scope
+        )
+        entities[subentry_id] = entity
+        async_add_entities([entity])
 
-    if base.exists():
-        for candidate in base.iterdir():
-            if candidate.is_dir() and (candidate / MEMORY_FILENAME).exists():
-                add_scope(candidate.name)
+    for subentry_id, subentry in bank_subentries(entry).items():
+        add_bank(
+            subentry_id,
+            subentry.title,
+            subentry.data.get(CONF_STORAGE_KEY) or "unnamed",
+        )
+
+    async def on_entry_update(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+        """Banks added/renamed/removed in the UI: reconcile entities."""
+        current = bank_subentries(config_entry)
+        for subentry_id, subentry in current.items():
+            scope = subentry.data.get(CONF_STORAGE_KEY) or "unnamed"
+            if subentry_id in entities:
+                entities[subentry_id].async_update_bank(subentry.title, scope)
+            else:
+                add_bank(subentry_id, subentry.title, scope)
+        for subentry_id in list(entities):
+            if subentry_id not in current:
+                remove_bank(subentry_id)
+
+    def remove_bank(subentry_id: str) -> None:
+        entities.pop(subentry_id, None)
+        ent_reg = er.async_get(hass)
+        entity_id = ent_reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}-{subentry_id}"
+        )
+        if entity_id:
+            ent_reg.async_remove(entity_id)
+        dev_reg = dr.async_get(hass)
+        device = dev_reg.async_get_device(identifiers={(DOMAIN, subentry_id)})
+        if device is not None:
+            dev_reg.async_remove_device(device.id)
+
+    entry.async_on_unload(entry.add_update_listener(on_entry_update))
 
     @callback
     def on_memory_updated(event) -> None:
         scope = event.data.get("scope")
         if not scope:
             return
-        if event.data.get("deleted"):
-            remove_scope(scope)
-            return
-        if scope not in entities:
-            add_scope(scope)
-            return
-        sensor = entities[scope]
-        hass.async_create_task(sensor.async_refresh_now())
+        for entity in entities.values():
+            if entity.scope == scope:
+                hass.async_create_task(entity.async_refresh_now())
 
-    def remove_scope(scope: str) -> None:
-        """Drop the sensor entity and its device when the folder is gone."""
-        entities.pop(scope, None)
-        ent_reg = er.async_get(hass)
-        entity_id = ent_reg.async_get_entity_id(DOMAIN, "sensor", f"{entry.entry_id}-{scope}")
-        if entity_id:
-            ent_reg.async_remove(entity_id)
-        dev_reg = dr.async_get(hass)
-        device = dev_reg.async_get_device(identifiers={(DOMAIN, scope)})
-        if device is not None:
-            dev_reg.async_remove_device(device.id)
-
-    unsub = hass.bus.async_listen(EVENT_MEMORY_UPDATED, on_memory_updated)
-    entry.async_on_unload(unsub)
+    entry.async_on_unload(hass.bus.async_listen(EVENT_MEMORY_UPDATED, on_memory_updated))
 
 
-class MemoryScopeSensor(SensorEntity):
-    """Percentage-of-cap usage for one memory scope."""
+def cleanup_legacy(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove entities/devices keyed by scope name (pre-bank design)."""
+    valid_unique_ids = {
+        f"{entry.entry_id}-{subentry_id}" for subentry_id in bank_subentries(entry)
+    }
+    valid_subentry_ids = set(bank_subentries(entry))
+    ent_reg = er.async_get(hass)
+    for ent in list(ent_reg.entities.values()):
+        if ent.config_entry_id != entry.entry_id or ent.platform != DOMAIN:
+            continue
+        if (
+            ent.unique_id
+            and ent.unique_id.startswith(f"{entry.entry_id}-")
+            and ent.unique_id not in valid_unique_ids
+        ):
+            ent_reg.async_remove(ent.entity_id)
+    dev_reg = dr.async_get(hass)
+    for device in list(dev_reg.devices.values()):
+        for domain, identifier in device.identifiers:
+            if domain == DOMAIN and identifier not in valid_subentry_ids:
+                dev_reg.async_remove_device(device.id)
+
+
+class MemoryBankEntity(SensorEntity):
+    """One memory bank: usage percentage plus full content attributes."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_icon = "mdi:brain"
     _attr_has_entity_name = True
+    _attr_name = "Memory"
 
     def __init__(
-        self, hass: HomeAssistant, manager, entry_id: str, scope: str
+        self,
+        hass: HomeAssistant,
+        manager,
+        entry_id: str,
+        subentry_id: str,
+        title: str,
+        scope: str,
     ) -> None:
         self._hass = hass
         self._manager = manager
-        self._scope = scope
-        # Device carries the scope; entity name stays generic so the
-        # friendly name reads "Assist Memory (janet) Memory usage".
-        self._attr_name = "Memory usage"
-        self._attr_unique_id = f"{entry_id}-{scope}"
+        self._subentry_id = subentry_id
+        self._title = title
+        self.scope = scope
+        self._attr_unique_id = f"{entry_id}-{subentry_id}"
         self._attr_device_info = {
-            "identifiers": {(DOMAIN, scope)},
-            "name": f"Assist Memory ({scope})",
+            "identifiers": {(DOMAIN, subentry_id)},
+            "name": title,
             "manufacturer": "Assist Memory",
         }
 
+    def async_update_bank(self, title: str, scope: str) -> None:
+        """Bank renamed or re-foldered: rename the device, keep the entity."""
+        if title != self._title:
+            self._title = title
+            dev_reg = dr.async_get(self._hass)
+            device = dev_reg.async_get_device(
+                identifiers={(DOMAIN, self._subentry_id)}
+            )
+            if device is not None:
+                dev_reg.async_update_device(device.id, name=title)
+        self.scope = scope
+
     async def async_update(self) -> None:
-        path = self._manager.base_dir / self._scope / MEMORY_FILENAME
+        path = self._manager.base_dir / self.scope / MEMORY_FILENAME
         content = await self._hass.async_add_executor_job(_read_sync, path)
         cap = self._manager.max_chars()
         used = len(content)
         self._attr_native_value = min(100, round(used * 100 / cap)) if cap else 0
         self._attr_extra_state_attributes = {
-            "scope": self._scope,
+            "bank": self._subentry_id,
+            "scope": self.scope,
             "used_chars": used,
             "max_chars": cap,
             "entries": len(content.split("§")) if content else 0,

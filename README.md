@@ -80,9 +80,8 @@ one; providers that don't pass an entity identity get no memory.
 - **Services**: `ha_assist_memory.clear` empties a memory bank, and
   `ha_assist_memory.set` replaces its contents — that's the human edit path,
   since HA entity *states* are hard-capped at 255 characters and can't hold a
-  memory file (attributes can, but are read-only). Both services target a
-  bank through a dropdown of your banks (kept current as banks change), not
-  a typed folder name. Human input is normalized: one fact per line (no need
+  memory file (attributes can, but are read-only). Both services target the
+  bank **entity** through a picker filtered to this integration. Human input is normalized: one fact per line (no need
   to type the `§` marker), or use `§` explicitly; empty lines and control
   characters are dropped. Both services go through the same atomic write and
   cap as the agent's tools. `set` is destructive — the file itself is your

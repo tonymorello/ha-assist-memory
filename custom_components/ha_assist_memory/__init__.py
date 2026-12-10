@@ -28,9 +28,9 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceValidationError
 from homeassistant.helpers import entity_registry as er, llm
 from homeassistant.helpers.selector import (
-    SelectOptionDict,
-    SelectSelector,
-    SelectSelectorConfig,
+    EntityFilterSelectorConfig,
+    EntitySelector,
+    EntitySelectorConfig,
     TextSelector,
     TextSelectorConfig,
 )
@@ -113,8 +113,8 @@ class MemoryManager:
         except (TypeError, ValueError):
             return DEFAULT_MAX_CHARS
 
-    def _registry_lookup(self, entity_id: str):
-        """Entity registry entry for a conversation entity id, or None."""
+    def _registry_entry(self, entity_id: str):
+        """Entity registry entry for an id, or None (stub hass in tests)."""
         try:
             return er.async_get(self._hass).async_get(entity_id)
         except Exception:  # pragma: no cover - stub hass in tests
@@ -130,7 +130,7 @@ class MemoryManager:
         """
         if not platform or not platform.startswith("conversation."):
             return None
-        reg_entry = self._registry_lookup(platform)
+        reg_entry = self._registry_entry(platform)
         if reg_entry is None:
             return None
         for subentry in self._entry.subentries.values():
@@ -162,23 +162,33 @@ class MemoryManager:
         scope = bank.data.get(CONF_STORAGE_KEY) or "unnamed"
         return self.store_for_scope(scope, self.max_chars())
 
-    def bank_scope(self, subentry_id: str) -> str:
-        """Storage folder for a service-selected memory bank."""
-        subentry = self._entry.subentries.get(subentry_id)
+    def scope_for_entity(self, entity_id: str) -> str:
+        """Storage folder for a service-selected memory bank entity."""
+        reg_entry = self._registry_entry(entity_id)
+        if (
+            reg_entry is None
+            or getattr(reg_entry, "platform", None) != DOMAIN
+            or not getattr(reg_entry, "unique_id", None)
+        ):
+            raise ServiceValidationError("Unknown memory bank entity")
+        prefix = f"{self._entry.entry_id}-"
+        if not reg_entry.unique_id.startswith(prefix):
+            raise ServiceValidationError("Unknown memory bank entity")
+        subentry = self._entry.subentries.get(reg_entry.unique_id[len(prefix) :])
         if subentry is None or subentry.subentry_type != SUBENTRY_TYPE_BANK:
-            raise ServiceValidationError("Unknown memory bank")
+            raise ServiceValidationError("Unknown memory bank entity")
         scope = subentry.data.get(CONF_STORAGE_KEY)
         if not scope:
             raise ServiceValidationError("This memory bank has no storage folder")
         return scope
 
     async def handle_clear(self, call: ServiceCall) -> None:
-        await self.async_clear(self.bank_scope(call.data["bank"]))
+        await self.async_clear(self.scope_for_entity(call.data["entity"]))
 
     async def handle_set(self, call: ServiceCall) -> None:
         try:
             await self.async_set(
-                self.bank_scope(call.data["bank"]), call.data["content"]
+                self.scope_for_entity(call.data["entity"]), call.data["content"]
             )
         except MemoryStoreError as err:
             raise ServiceValidationError(str(err)) from err
@@ -194,13 +204,17 @@ class MemoryManager:
         await store.async_set(content)
 
 
-def bank_options(entry: ConfigEntry) -> list[SelectOptionDict]:
-    """Service dropdown entries: one per memory bank, labeled by title."""
-    return [
-        SelectOptionDict(label=subentry.title, value=subentry_id)
-        for subentry_id, subentry in entry.subentries.items()
-        if subentry.subentry_type == SUBENTRY_TYPE_BANK
-    ]
+def bank_entity_selector() -> EntitySelector:
+    """Services target the integration's own memory bank entities."""
+    return EntitySelector(
+        EntitySelectorConfig(
+            filter=[
+                EntityFilterSelectorConfig(
+                    integration=DOMAIN, domain="sensor"
+                )
+            ]
+        )
+    )
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
@@ -226,37 +240,30 @@ async def async_setup_entry(
         hass: HomeAssistant, config_entry: ConfigEntry
     ) -> None:
         await manager.sync_bank_deletions()
-        register_services()
 
     entry.async_on_unload(entry.add_update_listener(async_on_entry_update))
 
-    # Services target memory banks by name; re-register whenever banks
-    # change so the dropdown stays current (additions, renames, removals).
-    def register_services() -> None:
-        bank_selector = SelectSelector(
-            SelectSelectorConfig(options=bank_options(entry))
-        )
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_CLEAR,
-            manager.handle_clear,
-            vol.Schema({vol.Required("bank"): bank_selector}),
-        )
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_SET,
-            manager.handle_set,
-            vol.Schema(
-                {
-                    vol.Required("bank"): bank_selector,
-                    vol.Required("content"): TextSelector(
-                        TextSelectorConfig(multiline=True)
-                    ),
-                }
-            ),
-        )
-
-    register_services()
+    # Services target memory bank entities directly.
+    entity_selector = bank_entity_selector()
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CLEAR,
+        manager.handle_clear,
+        vol.Schema({vol.Required("entity"): entity_selector}),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET,
+        manager.handle_set,
+        vol.Schema(
+            {
+                vol.Required("entity"): entity_selector,
+                vol.Required("content"): TextSelector(
+                    TextSelectorConfig(multiline=True)
+                ),
+            }
+        ),
+    )
     entry.async_on_unload(
         lambda: hass.services.async_unregister(DOMAIN, SERVICE_CLEAR)
     )

@@ -19,6 +19,8 @@ from homeassistant.helpers import llm
 
 
 class FakeEntry:
+    entry_id = "entry-1"
+
     def __init__(self, data, options=None, subentries=None):
         self.data = data
         self.options = options or {}
@@ -71,17 +73,20 @@ def entry():
 @pytest.fixture
 def manager(hass_config, entry):
     mgr = MemoryManager(hass_config, entry)
-    # Janet entity id changes freely; her registry id never does.
+    # Janet entity id changes freely; her registry id never does. Bank
+    # entities resolve the same way services will resolve them.
     registry = {
-        "conversation.janet_conversation_agent": "rid-janet",
-        "conversation.janet_renamed_after_ui_edit": "rid-janet",
-        "conversation.sylph_agent": "rid-sylph",
+        "conversation.janet_conversation_agent": SimpleNamespace(id="rid-janet"),
+        "conversation.janet_renamed_after_ui_edit": SimpleNamespace(id="rid-janet"),
+        "conversation.sylph_agent": SimpleNamespace(id="rid-sylph"),
+        "sensor.janet_memory": SimpleNamespace(
+            platform="ha_assist_memory", unique_id="entry-1-b1"
+        ),
+        "sensor.sylph_memory": SimpleNamespace(
+            platform="ha_assist_memory", unique_id="entry-1-b2"
+        ),
     }
-    mgr._registry_lookup = lambda entity_id: (
-        SimpleNamespace(id=registry[entity_id])
-        if entity_id in registry
-        else None
-    )
+    mgr._registry_entry = registry.get
     return mgr
 
 
@@ -221,31 +226,39 @@ async def test_shared_folder_survives_other_bank(manager, tmp_path):
     assert (tmp_path / "memory" / "janet").is_dir()
 
 
-async def test_bank_options_lists_banks(entry):
-    from ha_assist_memory import bank_options
-
-    opts = {o["value"]: o["label"] for o in bank_options(entry)}
-    assert opts == {"b1": "janet", "b2": "sylph"}
+def test_scope_for_entity_resolves_bank(manager):
+    assert manager.scope_for_entity("sensor.janet_memory") == "janet"
+    assert manager.scope_for_entity("sensor.sylph_memory") == "sylph"
 
 
-async def test_clear_service_targets_bank_by_id(manager):
+def test_scope_for_entity_rejects_foreign_entity(manager):
+    from homeassistant.core import ServiceValidationError
+
+    for bad in ("sensor.someone_elses", "conversation.janet_renamed_after_ui_edit"):
+        with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
+            manager.scope_for_entity(bad)
+
+
+async def test_clear_service_targets_bank_entity(manager):
     store = manager.store_for_call("conversation.janet_conversation_agent")
     await store.async_add("x")
-    await manager.handle_clear(SimpleNamespace(data={"bank": "b1"}))
+    await manager.handle_clear(SimpleNamespace(data={"entity": "sensor.janet_memory"}))
     assert await store.async_read() == ""
 
 
-async def test_set_service_targets_bank_by_id(manager):
+async def test_set_service_targets_bank_entity(manager):
     await manager.handle_set(
-        SimpleNamespace(data={"bank": "b2", "content": "one fact\nsecond fact"})
+        SimpleNamespace(
+            data={"entity": "sensor.sylph_memory", "content": "one fact\nsecond fact"}
+        )
     )
     store = manager.store_for_call("conversation.sylph_agent")
     content = await store.async_read()
     assert "one fact" in content and "second fact" in content
 
 
-async def test_service_rejects_unknown_bank(manager):
+async def test_service_rejects_unknown_bank_entity(manager):
     from homeassistant.core import ServiceValidationError
 
-    with pytest.raises(ServiceValidationError, match="Unknown memory bank"):
-        await manager.handle_clear(SimpleNamespace(data={"bank": "nope"}))
+    with pytest.raises(ServiceValidationError, match="Unknown memory bank entity"):
+        await manager.handle_clear(SimpleNamespace(data={"entity": "sensor.nope"}))

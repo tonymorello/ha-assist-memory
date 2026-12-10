@@ -3,10 +3,10 @@ clear:
   description: >-
     Empties a memory bank. This cannot be undone.
   fields:
-    bank:
+    entity:
       name: Memory bank
       description: >-
-        The memory bank to clear.
+        The memory bank's entity.
 
 set:
   name: Set memory contents
@@ -14,10 +14,10 @@ set:
     Replaces a memory bank's contents with the given text. Entries are
     separated by the section marker; the character cap is enforced.
   fields:
-    bank:
+    entity:
       name: Memory bank
       description: >-
-        The memory bank to overwrite.
+        The memory bank's entity.
     content:
       name: Contents
       description: >-
