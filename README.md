@@ -1,5 +1,8 @@
 # Assist Memory
 
+[![Open your Home Assistant instance and start setting up the integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_assist_memory)
+[![Add this repository in HACS](https://img.shields.io/badge/Add_in_HACS-4eaa1f?logo=homeassistant)](https://hacs.xyz/docs/use/download/download/#/github/tonymorello/ha-assist-memory)
+
 Long-term memory for Home Assistant conversation assistants, stored in Home
 Assistant's own configuration.
 
@@ -31,8 +34,14 @@ these words* — where a similarity score is not.
 
 ## Install
 
-Copy `custom_components/ha_assist_memory` into your Home Assistant config
-directory and restart. (Not in HACS yet.)
+**Via HACS:** the HACS badge above opens *Add custom repository* in your own
+instance with this repository filled in — choose category *Integration*. Not
+listed in the HACS store yet, so add it as a custom repository.
+
+**Manually:** copy `custom_components/ha_assist_memory` into your Home
+Assistant config directory and restart.
+
+Then the config badge opens the setup dialog directly.
 
 ## Set up
 
