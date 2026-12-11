@@ -564,6 +564,9 @@ async def async_setup_entry(
     # Services offer the existing banks and entries in dropdowns, kept live by
     # re-registering whenever either changes — including entries the agent
     # writes, so the human surface never falls behind the memory.
+    # services.yaml is read once, on the executor: HA flags blocking file
+    # reads in the event loop, and later re-registrations only hit the cache.
+    await hass.async_add_executor_job(services_doc)
     register_services(hass, entry, manager)
     for name in SERVICE_NAMES:
         entry.async_on_unload(lambda name=name: hass.services.async_remove(DOMAIN, name))
