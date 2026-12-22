@@ -55,6 +55,7 @@ from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.util.yaml.loader import load_yaml_dict
 
 from .const import (
+    CONF_AGENT_ENTITY_ID,
     CONF_BANK_ID,
     CONF_BOUND_ID,
     CONF_CONTENT,
@@ -141,11 +142,19 @@ class MemoryManager:
         return platform if platform.startswith("conversation.") else None
 
     def banks_for_call(self, call_agent_id: str | None) -> list[ConfigSubentry]:
-        """Every bank assigned to a conversation agent entity, by registry id.
+        """Every bank assigned to a conversation agent entity.
 
         An agent may hold more than one bank — deliberately, for example a
         personal bank and a household one. They are merged into one prompt
         rather than shadowing each other, and writes name a bank explicitly.
+
+        Matching accepts the registry id OR the entity id, because each is
+        stable exactly where the other is not: the registry id survives a
+        rename but not a re-registration (delete and re-add mints a new
+        id — that is what left Janet bound to nothing when the fork moved
+        conversation entities to subentry registration), and the entity id
+        survives a re-registration. The bank dialog writes both fields on
+        every assignment, so either match names the same live agent.
         """
         if not call_agent_id:
             return []
@@ -156,7 +165,10 @@ class MemoryManager:
             subentry
             for subentry in self._entry.subentries.values()
             if subentry.subentry_type == SUBENTRY_TYPE_BANK
-            and subentry.data.get(CONF_BOUND_ID) == reg_entry.id
+            and (
+                subentry.data.get(CONF_BOUND_ID) == reg_entry.id
+                or subentry.data.get(CONF_AGENT_ENTITY_ID) == reg_entry.entity_id
+            )
         ]
 
     def stores_for_call(self, call_agent_id: str | None) -> list[MemoryStore]:

@@ -10,6 +10,8 @@ from conftest import FakeEntry, make_bank
 from ha_assist_memory import MemoryManager, bank_options, entry_options
 from ha_assist_memory.const import (
     BANK_TYPE_KNOWLEDGE,
+    CONF_AGENT_ENTITY_ID,
+    CONF_BOUND_ID,
     CONF_DESCRIPTION,
     CONF_MAX_CHARS,
     CONF_MEMORIES,
@@ -34,11 +36,19 @@ def entry():
 @pytest.fixture
 def manager(hass_stub, entry):
     mgr = MemoryManager(hass_stub, entry)
-    # Janet's entity id changes freely; her registry id never does.
+    # Janet's entity id changes freely; her registry id survives renames but
+    # NOT a re-registration — delete and re-add mints a new id. The dialog
+    # keeps both fields synced; the entity-id match covers re-registration.
     registry = {
-        "conversation.janet_conversation_agent": SimpleNamespace(id="rid-janet"),
-        "conversation.janet_renamed_after_ui_edit": SimpleNamespace(id="rid-janet"),
-        "conversation.sylph_agent": SimpleNamespace(id="rid-sylph"),
+        "conversation.janet_conversation_agent": SimpleNamespace(
+            id="rid-janet", entity_id="conversation.janet_conversation_agent"
+        ),
+        "conversation.janet_renamed_after_ui_edit": SimpleNamespace(
+            id="rid-janet", entity_id="conversation.janet_renamed_after_ui_edit"
+        ),
+        "conversation.sylph_agent": SimpleNamespace(
+            id="rid-sylph", entity_id="conversation.sylph_agent"
+        ),
     }
     mgr._registry_entry = registry.get
     return mgr
@@ -91,6 +101,46 @@ def test_unbound_agents_have_no_memory(manager):
     assert manager.stores_for_call("conversation.some_other_agent") == []
     assert manager.stores_for_call("local_openai_compatible") == []
     assert manager.stores_for_call(None) == []
+
+
+def test_a_re_registered_agent_keeps_banks_bound_by_entity_id(hass_stub):
+    """The entity was deleted and re-added, minting a new registry id.
+
+    The bank still names the id from its old registration — the exact
+    state real storage fell into on 2026-12-19, when the fork moved
+    conversation entities to subentry registration and Janet reported
+    having no memory bank although one was selected. The entity id the
+    dialog stored alongside it still names the same live agent.
+    """
+    entry = FakeEntry(
+        subentries={
+            "b1": make_bank(
+                "b1",
+                data={
+                    CONF_BOUND_ID: "rid-old-registration",
+                    CONF_AGENT_ENTITY_ID: "conversation.janet_conversation_agent",
+                },
+            ),
+        },
+    )
+    mgr = MemoryManager(hass_stub, entry)
+
+    def registry(entity_id):
+        if entity_id == "conversation.janet_conversation_agent":
+            return SimpleNamespace(id="rid-newly-minted", entity_id=entity_id)
+        return None
+
+    mgr._registry_entry = registry
+    banks = mgr.banks_for_call("conversation.janet_conversation_agent")
+    assert [bank.subentry_id for bank in banks] == ["b1"]
+
+
+def test_entity_id_match_does_not_leak_to_other_agents(manager):
+    # A bank whose entity_id names Janet is never served to another agent,
+    # even when that agent resolves cleanly under its own registry id.
+    assert manager.stores_for_call("conversation.sylph_agent") != [
+        *manager.stores_for_call("conversation.janet_conversation_agent")
+    ]
 
 
 @NO_AGENT_ID
